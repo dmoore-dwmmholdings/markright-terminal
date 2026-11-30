@@ -15,6 +15,9 @@
 //! - Offsets are zero-based, half-open UTF-16 code units.
 //! - Version 2 (MRK-69) adds sessions. A session keeps the last projection
 //!   and reports the ranges a host must restyle. Each request parses once.
+//! - Version 3 (MRK-70) adds the table grid, image target, include target
+//!   and media block roles, and `mrk_snippet_range`. A host that does not
+//!   know a role code may skip that decoration.
 
 use crate::live_preview::{
     ActiveKind, Decoration, EditHint, LivePreview, Mode, PreviewError, PreviewOptions,
@@ -25,7 +28,7 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Bump on any change to the types or functions below.
-pub const MRK_ABI_VERSION: u32 = 2;
+pub const MRK_ABI_VERSION: u32 = 3;
 
 pub const MRK_STATUS_OK: i32 = 0;
 pub const MRK_STATUS_INVALID_ARGUMENT: i32 = 1;
@@ -34,12 +37,16 @@ pub const MRK_STATUS_CANCELLED: i32 = 3;
 pub const MRK_STATUS_INVALID_SELECTION: i32 = 4;
 pub const MRK_STATUS_TOO_MANY_DECORATIONS: i32 = 5;
 pub const MRK_STATUS_INTERNAL: i32 = 6;
+/// `mrk_snippet_range`: no single valid snippet has that id (ABI 3).
+pub const MRK_STATUS_NOT_FOUND: i32 = 7;
 
 /// `edit_start` value for "no edit hint".
 pub const MRK_NO_EDIT: u32 = u32::MAX;
 
 /// One decoration in UTF-16 units. `role` uses the `MRK_ROLE_*` values;
-/// `level` is the heading level for `MRK_ROLE_HEADING`, else 0.
+/// `level` is the heading level for `MRK_ROLE_HEADING`, the pad in columns
+/// for `MRK_ROLE_TABLE_PAD`, the preview count for `MRK_ROLE_MEDIA_BLOCK`,
+/// else 0.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MrkDecoration {
@@ -103,6 +110,13 @@ fn role_code(role: Role) -> (u32, u32) {
         Role::Html => (12, 0),
         Role::Directive => (13, 0),
         Role::Rule => (14, 0),
+        Role::TablePipe => (15, 0),
+        Role::TableHeader => (16, 0),
+        Role::TableDelimiter => (17, 0),
+        Role::TablePad(n) => (18, u32::from(n)),
+        Role::ImageTarget => (19, 0),
+        Role::IncludeTarget => (20, 0),
+        Role::MediaBlock(n) => (21, u32::from(n)),
     }
 }
 
@@ -134,6 +148,7 @@ pub extern "C" fn mrk_status_message(status: i32) -> *const u8 {
         MRK_STATUS_INVALID_SELECTION => b"Preview is off for the current selection. The source is unchanged.\0",
         MRK_STATUS_TOO_MANY_DECORATIONS => b"Preview is off: the document needs too many preview ranges. The source is unchanged.\0",
         MRK_STATUS_INTERNAL => b"Preview is off because of an internal error. The source is unchanged.\0",
+        MRK_STATUS_NOT_FOUND => b"The named snippet was not found in the included document.\0",
         _ => b"Unknown status.\0",
     };
     s.as_ptr()
@@ -548,5 +563,65 @@ pub unsafe extern "C" fn mrk_preview_free(preview: *mut MrkPreview) {
     if !preview.is_null() {
         // SAFETY: caller contract; the pointer came from Box::into_raw.
         let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(preview) })));
+    }
+}
+
+/// The UTF-16 range of the body of the snippet `id` in `source` (ABI 3).
+/// Hosts use it to show an `#snippet=` include. `MRK_STATUS_NOT_FOUND`
+/// when the document has no snippet with that id, or more than one.
+///
+/// # Safety
+/// `source` must point to `len` readable bytes (or `len` is 0), `id` to
+/// `id_len` readable bytes, and `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_snippet_range(
+    source: *const u8,
+    len: usize,
+    kind: u32,
+    id: *const u8,
+    id_len: usize,
+    out: *mut MrkRange,
+) -> i32 {
+    if out.is_null() || (source.is_null() && len != 0) || id.is_null() || id_len == 0 {
+        return MRK_STATUS_INVALID_ARGUMENT;
+    }
+    let run = || -> Result<MrkRange, i32> {
+        // SAFETY: the caller promises `len` readable bytes at `source`.
+        let bytes = if len == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(source, len) }
+        };
+        // SAFETY: the caller promises `id_len` readable bytes at `id`.
+        let id = unsafe { std::slice::from_raw_parts(id, id_len) };
+        let text = std::str::from_utf8(bytes).map_err(|_| MRK_STATUS_INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(id).map_err(|_| MRK_STATUS_INVALID_ARGUMENT)?;
+        let kind = match kind {
+            0 => DocumentKind::Markdown,
+            1 => DocumentKind::Markright,
+            _ => return Err(MRK_STATUS_INVALID_ARGUMENT),
+        };
+        let doc = crate::document::Document::parse(text, kind).map_err(|_| MRK_STATUS_TOO_LARGE)?;
+        let mut found = doc.extensions().iter().filter_map(|e| match &e.kind {
+            crate::document::ExtensionKind::Snippet { id: i, content } if i == id => Some(*content),
+            _ => None,
+        });
+        let (Some((s, e)), None) = (found.next(), found.next()) else {
+            return Err(MRK_STATUS_NOT_FOUND);
+        };
+        let u = |b: usize| crate::source::utf16_offset(text, b).ok_or(MRK_STATUS_INTERNAL);
+        Ok(MrkRange {
+            start: to32(u(s)?)?,
+            end: to32(u(e)?)?,
+        })
+    };
+    match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(Ok(r)) => {
+            // SAFETY: `out` is non-null and the caller promises it is writable.
+            unsafe { *out = r };
+            MRK_STATUS_OK
+        }
+        Ok(Err(status)) => status,
+        Err(_) => MRK_STATUS_INTERNAL,
     }
 }

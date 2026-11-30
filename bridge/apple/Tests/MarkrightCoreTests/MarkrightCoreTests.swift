@@ -110,4 +110,25 @@ final class MarkrightCoreTests: XCTestCase {
         session.reset()
         XCTAssertTrue(try session.update(source: source, kind: .markright, mode: .live, selection: caret).restyle.isFull)
     }
+
+    func testTableImageAndIncludeRolesCrossTheBridge() throws {
+        let source = "| a | bb |\n|---|---|\n| ccc | d |\n\n![x](p.png)\n\nend"
+        let caret = NSRange(location: (source as NSString).length, length: 0)
+        let preview = try MarkrightCore.livePreview(source: source, kind: .markdown, mode: .live, selection: caret)
+        let roles = preview.decorations.map(\.role)
+        XCTAssertTrue(roles.contains(.tablePipe))
+        XCTAssertTrue(roles.contains(.tableHeader))
+        XCTAssertTrue(roles.contains(.tableDelimiter))
+        XCTAssertTrue(roles.contains { if case .tablePad(let n) = $0 { return n > 0 } else { return false } })
+        let image = preview.decorations.filter { $0.role == .imageTarget }.map(\.range)
+        XCTAssertEqual(image.map { (source as NSString).substring(with: $0) }, ["p.png"])
+        XCTAssertTrue(roles.contains(.mediaBlock(count: 1)))
+    }
+
+    func testSnippetRangeIsUTF16AndNilWhenMissing() throws {
+        let source = "markright 0.1\n\n:::snippet{id=\"intro\"}\nHello é😀\n:::\n"
+        let range = try XCTUnwrap(MarkrightCore.snippetRange(source: source, kind: .markright, id: "intro"))
+        XCTAssertEqual((source as NSString).substring(with: range), "Hello é😀\n")
+        XCTAssertNil(try MarkrightCore.snippetRange(source: source, kind: .markright, id: "missing"))
+    }
 }

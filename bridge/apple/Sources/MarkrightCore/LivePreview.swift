@@ -32,6 +32,22 @@ public enum PreviewRole: Equatable, Hashable, Sendable {
     case html
     case directive
     case rule
+    // ABI 3 (MRK-70).
+    /// A table cell separator.
+    case tablePipe
+    /// The header row of a table.
+    case tableHeader
+    /// The delimiter row (`| --- |`) of a table.
+    case tableDelimiter
+    /// One character after which `columns` monospaced spaces of padding
+    /// align the next pipe. The text is not changed.
+    case tablePad(columns: Int)
+    /// The verified destination of an inline image, as written.
+    case imageTarget
+    /// The verified `src` of a Markright include, as written.
+    case includeTarget
+    /// A block that shows `count` images or includes below its last line.
+    case mediaBlock(count: Int)
 
     init?(code: UInt32, level: UInt32) {
         switch code {
@@ -49,6 +65,13 @@ public enum PreviewRole: Equatable, Hashable, Sendable {
         case UInt32(MRK_ROLE_HTML): self = .html
         case UInt32(MRK_ROLE_DIRECTIVE): self = .directive
         case UInt32(MRK_ROLE_RULE): self = .rule
+        case UInt32(MRK_ROLE_TABLE_PIPE): self = .tablePipe
+        case UInt32(MRK_ROLE_TABLE_HEADER): self = .tableHeader
+        case UInt32(MRK_ROLE_TABLE_DELIMITER): self = .tableDelimiter
+        case UInt32(MRK_ROLE_TABLE_PAD): self = .tablePad(columns: Int(level))
+        case UInt32(MRK_ROLE_IMAGE_TARGET): self = .imageTarget
+        case UInt32(MRK_ROLE_INCLUDE_TARGET): self = .includeTarget
+        case UInt32(MRK_ROLE_MEDIA_BLOCK): self = .mediaBlock(count: Int(level))
         default: return nil
         }
     }
@@ -163,6 +186,26 @@ public enum MarkrightCore {
                 bytes.baseAddress, bytes.count, kind.rawValue, mode.rawValue,
                 sel.0, sel.1, callback, context, &handle)
         }.preview
+    }
+
+    /// The UTF-16 content range of the one snippet named `id` in `source`
+    /// (ABI 3, MRK-70). Returns nil when there is no such snippet, or more
+    /// than one. The core reads only `source`.
+    public static func snippetRange(source: String, kind: DocumentKind, id: String) throws(PreviewError) -> NSRange? {
+        let found = mrk_abi_version()
+        guard found == expectedABIVersion else { throw .abiMismatch(found: found) }
+        var text = source
+        var name = id
+        var out = MrkRange(start: 0, end: 0)
+        let status = text.withUTF8 { bytes in
+            name.withUTF8 { idBytes in
+                mrk_snippet_range(bytes.baseAddress, bytes.count, kind.rawValue, idBytes.baseAddress, idBytes.count, &out)
+            }
+        }
+        if status == MRK_STATUS_NOT_FOUND { return nil }
+        guard status == MRK_STATUS_OK else { throw PreviewError(status: status) }
+        guard out.end >= out.start else { throw .internalError }
+        return NSRange(location: Int(out.start), length: Int(out.end - out.start))
     }
 
     /// Checks the ABI and the selection, runs `body` with the source bytes

@@ -7,7 +7,9 @@ A SwiftPM package that links the Rust core through its C ABI
   typed errors, cancellation, ABI version check).
 - `MarkrightLivePreview`: `LivePreviewStyler` and
   `LivePreviewTextController` for NSTextView and UITextView. They change
-  attributes only.
+  attributes only. `LivePreviewMediaScope` reads images and includes
+  inside one collection, and `LivePreviewMediaOverlay` shows them in an
+  NSTextView (MRK-70).
 
 Build the binary target first, then test:
 

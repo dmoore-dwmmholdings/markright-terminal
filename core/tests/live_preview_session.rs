@@ -243,8 +243,66 @@ fn mode_kind_reset_and_errors_force_a_full_restyle() {
 /// moves, with and without edit tracking.
 #[test]
 fn random_edits_match_a_full_restyle() {
-    let alphabet: Vec<char> = "ab *_`[]()!#|-~:<>\n\né😀".chars().collect();
-    for (seed, track) in [(1u64, true), (2, false), (3, true), (4, false)] {
+    random_edits(
+        &fixture(2),
+        "ab *_`[]()!#|-~:<>\n\né😀",
+        &[(1, true), (2, false), (3, true), (4, false)],
+    );
+}
+
+/// A Markright document with tables (GFM, typed, wide, escaped pipes),
+/// several images per block, an image in a cell and includes (MRK-70).
+fn media_fixture() -> String {
+    let mut s = String::from("markright 0.1\n\n# Media\n\n");
+    for i in 0..2 {
+        s.push_str(&format!(
+            "![a](a{i}.png) and ![b](<b {i}.png> \"t\") ![c][r]\n\n\
+             | Name | Quantity | Note |\n| :-- | --: | - |\n| **Apple** | {i} | x \\| y |\n\
+             | Kiwi fruit, very wide | 12 | ![i](cell.png) |\n\n\
+             ```markright-table id=\"t{i}\" columns=\"name:string,qty:integer\"\n\
+             | name | qty |\n| --- | --: |\n| apple | 3 |\n| fig | 120 |\n```\n\n\
+             :::snippet{{id=\"s{i}\"}}\nSnippet *text*.\n:::\n\n\
+             ::include{{src=\"parts/p{i}.mrk#snippet=s{i}\" headingOffset=\"1\"}}\n\n\
+             > a | b\n> - | -\n> `c|d` | e\n\n"
+        ));
+    }
+    s.push_str("[r]: r.png\n");
+    s
+}
+
+#[test]
+fn random_media_edits_match_a_full_restyle() {
+    let text = media_fixture();
+    // The fixture is valid where it starts: both typed tables are grids.
+    let p = live_preview(
+        &text,
+        DocumentKind::Markright,
+        (0, 0),
+        PreviewOptions {
+            mode: Mode::Reading,
+            ..PreviewOptions::default()
+        },
+        &|| false,
+    )
+    .unwrap();
+    for role in [
+        Role::TableHeader,
+        Role::ImageTarget,
+        Role::IncludeTarget,
+        Role::MediaBlock(2),
+    ] {
+        assert!(p.decorations.iter().any(|d| d.role == role), "{role:?}");
+    }
+    random_edits(
+        &text,
+        "ab |\\\"-:!()[]<>`*\n é",
+        &[(5, true), (6, false), (7, true), (8, false)],
+    );
+}
+
+fn random_edits(start: &str, alphabet: &str, seeds: &[(u64, bool)]) {
+    let alphabet: Vec<char> = alphabet.chars().collect();
+    for &(seed, track) in seeds {
         let mut x = seed;
         let mut next = |n: usize| {
             x = x
@@ -252,7 +310,7 @@ fn random_edits_match_a_full_restyle() {
                 .wrapping_add(1442695040888963407);
             ((x >> 33) as usize) % n.max(1)
         };
-        let mut h = Host::new(&fixture(2), track);
+        let mut h = Host::new(start, track);
         for _ in 0..300 {
             let len = u16len(&h.text);
             let units: Vec<u16> = h.text.encode_utf16().collect();
@@ -303,7 +361,7 @@ fn random_edits_match_a_full_restyle() {
 
 #[test]
 fn session_abi_round_trip() {
-    assert_eq!(mrk_abi_version(), 2);
+    assert_eq!(mrk_abi_version(), 3);
     let session = mrk_session_new();
     assert!(!session.is_null());
     let mut text = String::from("Some *emphasis* here.\n\nAnd **strong**.\n");
@@ -426,7 +484,7 @@ fn session_abi_round_trip() {
 fn c_header_declares_the_session_abi() {
     let header = include_str!("../../bridge/apple/include/markright_core.h");
     for name in [
-        "#define MRK_ABI_VERSION 2",
+        "#define MRK_ABI_VERSION 3",
         "#define MRK_NO_EDIT UINT32_MAX",
         "typedef struct MrkRange",
         "mrk_preview_range_count(",
