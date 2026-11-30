@@ -73,9 +73,9 @@ struct ConflictCompareView: View {
                     VersionColumn(title: "Your version", path: c.currentPath, content: c.current, base: c.base)
                     VersionColumn(title: "Other version", path: c.otherPath, content: c.other, base: c.base)
                 }
-                if let draft = Binding($model.mergedDraft) {
+                if model.mergedDraft != nil {
                     Text("Merged version").font(.headline)
-                    TextEditor(text: draft)
+                    TextEditor(text: model.mergedDraftText)
                         .font(.system(.body, design: .monospaced))
                         .frame(minHeight: 120)
                         .accessibilityLabel("Merged version")

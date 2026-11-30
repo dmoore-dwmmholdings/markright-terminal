@@ -1,6 +1,7 @@
 import Foundation
 import MarkrightCore
 import Observation
+import SwiftUI
 
 // MRK-76, MRK-78 (MRK-R18 AC3): the compare/resolve state that the Mac
 // ConflictCompareView and the iOS ConflictResolveView share.
@@ -150,4 +151,13 @@ extension ConflictKind {
 func conflictLines(_ data: Data?) -> [String] {
     guard let data else { return [] }
     return String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+}
+
+extension ConflictResolutionModel {
+    /// Text binding for the merge editor. Not `Binding($model.mergedDraft)`:
+    /// that force-unwraps, and the text view still reads it once while
+    /// saving clears the draft (MRK-78, MRK-82).
+    var mergedDraftText: Binding<String> {
+        Binding(get: { self.mergedDraft ?? "" }, set: { self.mergedDraft = $0 })
+    }
 }

@@ -113,7 +113,15 @@ private func text(_ s: String) -> Data { Data(s.utf8) }
     try conflictRequire(merging.mergedDraft == mine, "Merge draft did not start from your version")
     view2.layoutSubtreeIfNeeded()
     merging.mergedDraft = conflictBase.replacingOccurrences(of: "charlie", with: "charlie mac and phone")
+    // MRK-82: the editor's binding must survive Save clearing the draft.
+    let draftBinding = merging.mergedDraftText
     merging.saveMerged()
+    try conflictRequire(draftBinding.wrappedValue == "", "Binding did not read empty after the draft cleared")
+    draftBinding.wrappedValue = "late write"
+    merging.cancelMerge()
+    view2.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(200))
+    view2.layoutSubtreeIfNeeded()
     try conflictRequire(merging.comparisons.isEmpty && merging.mergedDraft == nil, "Merged resolution did not close")
     let mergedNow = try mac2.content(conflictDoc)
     try conflictRequire(mergedNow == text(conflictBase.replacingOccurrences(of: "charlie", with: "charlie mac and phone")),
