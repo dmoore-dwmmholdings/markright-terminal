@@ -6,7 +6,7 @@ The native workspace editor hosts the MRK-20 live-preview controller with a Sour
 
 ## Conflict compare and resolve (MRK-76)
 
-`Sources/ConflictCompareView.swift` shows an open sync conflict as Before / Your version / Other version columns, with Keep Your Version, Use Other Version and Merge. A resolution is a new revision in the core, so both originals stay listed under Recoverable originals; Restore brings one back as a new edit, fetching it from the remote when local garbage collection removed it. A compare that went stale (resolved on another device) is refused with a message and changes nothing. The native check group "conflict compare/resolve" drives it offscreen against the core's in-memory remote. Real transport is MRK-75; the iOS view remains. Contract: [ADR 0004](../../docs/adr-0004-sync-protocol-model.md#conflict-ui-and-garbage-collection-mrk-76).
+`Sources/ConflictCompareView.swift` shows an open sync conflict as Before / Your version / Other version columns, with Keep Your Version, Use Other Version and Merge. A resolution is a new revision in the core, so both originals stay listed under Recoverable originals; Restore brings one back as a new edit, fetching it from the remote when local garbage collection removed it. A compare that went stale (resolved on another device) is refused with a message and changes nothing. The native check group "conflict compare/resolve" drives it offscreen against the core's in-memory remote. Real transport is MRK-75. The model is shared with the iOS view (MRK-78) from `../ios-editor/Sources/ConflictResolutionModel.swift`. Contract: [ADR 0004](../../docs/adr-0004-sync-protocol-model.md#conflict-ui-and-garbage-collection-mrk-76).
 
 ## Companion preview (MRK-46)
 

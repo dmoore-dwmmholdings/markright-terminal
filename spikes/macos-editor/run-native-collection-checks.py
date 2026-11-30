@@ -95,7 +95,7 @@ def main():
         "CollectionSearch.swift", "CollectionSearchModel.swift", "CollectionSearchPanel.swift",
         "SourceCopyExport.swift", "SourceCopyTransfer.swift", "SourceCopyExporter.swift",
         "MarkdownInsertion.swift", "MarkdownTableInsertion.swift", "TaskMarkerEdit.swift", "SourceLineSelection.swift", "SourceOutline.swift",
-        "SourcePreviewProjection.swift", "SourcePreviewPanel.swift",
+        "SourcePreviewProjection.swift", "SourcePreviewPanel.swift", "ConflictResolutionModel.swift",
     )] + [
         DIRECTORY / "Sources" / "MacSourceEditor.swift",
         DIRECTORY / "Sources" / "MacCollectionWorkspace.swift",
