@@ -125,7 +125,7 @@ import Foundation
     }
 
     func testHiddenFilesAndAssetsRefuseEnumerationRatherThanBeingSearched() async throws {
-        for name in [".hidden.md", "image.png", "assets"] {
+        for name in [".hidden.md", "assets"] {
             let (root, store) = try await populated(["notes.md": Data("needle".utf8)])
             let path = root.appendingPathComponent("Work").appendingPathComponent(name)
             if name == "assets" {
@@ -136,6 +136,13 @@ import Foundation
             await expectStoreError(.invalidName(name), store: store)
             XCTAssertTrue(FileManager.default.fileExists(atPath: path.path))
         }
+    }
+
+    func testNonDocumentFilesAreIgnoredBySearch() async throws {
+        let (root, store) = try await populated(["notes.md": Data("needle".utf8)])
+        try Data("needle".utf8).write(to: root.appendingPathComponent("Work").appendingPathComponent("image.png"))
+        let report = try await store.searchSavedSource(in: "Work", query: "needle")
+        XCTAssertEqual(report.hits.count, 1)
     }
 
     func testMissingAndDeletedRootsAreNeverRecreatedBySearchOrReadOnlyOpens() async throws {
