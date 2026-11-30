@@ -168,11 +168,7 @@ struct ConflictResolveView: View {
         }
     }
 
-    /// Not `Binding($model.mergedDraft)`: that force-unwraps, and the text
-    /// view still reads it once while saving clears the draft.
-    private var mergedText: Binding<String> {
-        Binding(get: { model.mergedDraft ?? "" }, set: { model.mergedDraft = $0 })
-    }
+    private var mergedText: Binding<String> { model.mergedDraftText }
 
     private func originalSummary(_ o: RecoverableOriginal) -> some View {
         VStack(alignment: .leading, spacing: 2) {
