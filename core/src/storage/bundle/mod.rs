@@ -529,16 +529,20 @@ impl VerifiedBundle {
         }
         let stage = parent.join(format!("{STAGING_PREFIX}import-{}", unique_token()));
         let mut created: Vec<(PathBuf, bool)> = Vec::new();
+        let mut renamed = false;
         let result = self.write_stage(fs, &stage, &mut created).and_then(|()| {
             if exists(dest)? {
                 return Err(BundleError::DestinationExists(dest.to_owned()));
             }
             fs.rename(&stage, dest)
                 .map_err(|e| BundleError::Io(e.to_string()))?;
+            renamed = true;
             fs.sync_dir(parent)
                 .map_err(|e| BundleError::Io(e.to_string()))
         });
-        if result.is_err() {
+        // Once the rename is done, `dest` is complete and the staging paths
+        // no longer exist; only a failure before it is cleaned up.
+        if result.is_err() && !renamed {
             for (p, dir) in created.iter().rev() {
                 let _ = if *dir {
                     fs.remove_dir(p)
@@ -572,7 +576,16 @@ impl VerifiedBundle {
                 }
             }
             let abs = stage.join(&rel);
-            fs.write_new(&abs, data).map_err(io)?;
+            if let Err(e) = fs.write_new(&abs, data) {
+                // A failed write can leave part of the file (disk full).
+                // It is in the fresh staging folder, so it is ours to
+                // remove; without this the staging folder stays behind
+                // (MRK-79). `AlreadyExists` means it was never created.
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    let _ = fs.remove_file(&abs);
+                }
+                return Err(io(e));
+            }
             created.push((abs, false));
         }
         for d in dirs.iter().rev() {
@@ -698,6 +711,14 @@ pub fn read_bundle(
     let text = String::from_utf8(manifest_bytes)
         .map_err(|_| BundleError::Manifest("the manifest is not UTF-8".into()))?;
     let manifest = parse_manifest(&text)?;
+    // The listing is bounded like the archive (MRK-79), so a small manifest
+    // cannot make the path and collision checks do unbounded work.
+    if manifest.files.len() > limits.max_entries {
+        return Err(BundleError::TooLarge(format!(
+            "the manifest lists more than {} files",
+            limits.max_entries
+        )));
+    }
 
     // Paths first, for the manifest and for the archive.
     for e in &manifest.files {
