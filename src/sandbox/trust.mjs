@@ -69,13 +69,17 @@ export class TrustStore {
     this.#storage = storage;
   }
 
-  /** A fresh non-extractable per-device key. Persisting it (OS keychain) is an open gate. */
+  /** A fresh non-extractable key. For a key that survives restarts pass a DeviceKeyStore (device-key.mjs). */
   static generateDeviceKey() { return subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']); }
 
   /** Creates a store bound to a device key and loads only records that key verifies. */
-  static async create({ activation, storage = new MemoryTrustStorage(), deviceKey }) {
+  static async create({ activation, storage = new MemoryTrustStorage(), deviceKey, deviceKeyStore }) {
     if (!activation || typeof activation.consume !== 'function') throw new TypeError('TrustStore needs a UserActivation');
-    const key = deviceKey ?? await TrustStore.generateDeviceKey();
+    if (deviceKey && deviceKeyStore) throw new TypeError('Pass deviceKey or deviceKeyStore, not both');
+    // MRK-60: a DeviceKeyStore (macOS Keychain) keeps the key across restarts.
+    // Its errors propagate: the caller must not silently fall back to a
+    // different key, or grants made under it would look lost or forged.
+    const key = deviceKey ?? (deviceKeyStore ? await deviceKeyStore.loadOrCreate() : await TrustStore.generateDeviceKey());
     if (!(key instanceof CryptoKey) || key.extractable || key.algorithm.name !== 'HMAC') throw new TypeError('Device key must be a non-extractable HMAC CryptoKey');
     const store = new TrustStore(CONSTRUCT, { key, activation, storage });
     await store.#load();
