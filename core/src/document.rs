@@ -4,6 +4,10 @@
 //! Recognition never edits the source. A construct that is not valid is
 //! left as ordinary Markdown text or code and gets a diagnostic.
 
+use crate::data::{
+    BlockSpec, Column, DataBlock, DataError, DataLimits, DataLookupError, DataValue, JsonValue,
+    Table, Validator, parse_columns,
+};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::profile::{DocumentKind, Profile, detect_profile};
 use crate::source::{LineIndex, Span};
@@ -16,12 +20,15 @@ use std::fmt;
 #[derive(Clone, Copy, Debug)]
 pub struct ParseOptions {
     pub max_bytes: usize,
+    /// Limits for named data blocks (MRK-16).
+    pub data: DataLimits,
 }
 
 impl Default for ParseOptions {
     fn default() -> Self {
         ParseOptions {
             max_bytes: 16 * 1024 * 1024,
+            data: DataLimits::default(),
         }
     }
 }
@@ -65,8 +72,17 @@ pub enum ExtensionKind {
         id: String,
         content: (usize, usize),
     },
+    /// A `markright-data` JSON block. `content` is the byte range of the
+    /// body lines between the fences.
     Data {
         id: String,
+        content: (usize, usize),
+    },
+    /// A `markright-table` typed table block.
+    Table {
+        id: String,
+        columns: Vec<Column>,
+        content: (usize, usize),
     },
     Script {
         id: String,
@@ -84,7 +100,8 @@ impl Extension {
     fn id(&self) -> Option<&str> {
         match &self.kind {
             ExtensionKind::Snippet { id, .. }
-            | ExtensionKind::Data { id }
+            | ExtensionKind::Data { id, .. }
+            | ExtensionKind::Table { id, .. }
             | ExtensionKind::Script { id, .. } => Some(id),
             _ => None,
         }
@@ -98,6 +115,8 @@ pub struct Document {
     profile: Profile,
     extensions: Vec<Extension>,
     diagnostics: Vec<Diagnostic>,
+    data: Vec<DataBlock>,
+    data_errors: Vec<DataError>,
 }
 
 impl Document {
@@ -126,19 +145,43 @@ impl Document {
                 .map_err(|_| ParseError::Cancelled)?;
         let mut diagnostics = profile.diagnostics.clone();
         let mut extensions = Vec::new();
+        let mut data = Vec::new();
+        let mut data_errors = Vec::new();
         if profile.extensions_enabled {
             let mut r = Recognizer::new(source);
             r.run(root);
             extensions = r.extensions;
             diagnostics.extend(r.diagnostics);
+            extensions.sort_by_key(|e| e.span.start);
+            // Data validation runs on the exact source, after recognition, and
+            // never feeds back into prose parsing or rendering.
+            let mut v = Validator::new(source, &r.index, options.data);
+            for e in &extensions {
+                let span = (e.span.start, e.span.end);
+                match &e.kind {
+                    ExtensionKind::Data { id, content } => {
+                        v.block(id, BlockSpec::Json, span, *content)
+                    }
+                    ExtensionKind::Table {
+                        id,
+                        columns,
+                        content,
+                    } => v.block(id, BlockSpec::Table(columns), span, *content),
+                    _ => {}
+                }
+            }
+            data = v.blocks_out;
+            data_errors = v.errors;
+            diagnostics.extend(data_errors.iter().map(DataError::diagnostic));
         }
-        extensions.sort_by_key(|e| e.span.start);
         diagnostics.sort_by_key(|d| d.span.start);
         Ok(Document {
             source: source.to_owned(),
             profile,
             extensions,
             diagnostics,
+            data,
+            data_errors,
         })
     }
 
@@ -164,6 +207,78 @@ impl Document {
         let mut found = self.extensions.iter().filter(|e| e.id() == Some(id));
         let first = found.next()?;
         found.next().is_none().then_some(first)
+    }
+
+    // ------------------------------------------------ read-only data API
+
+    /// Every data block that validated, in source order. Blocks whose id is
+    /// duplicated are listed but cannot be fetched by id.
+    pub fn data_blocks(&self) -> &[DataBlock] {
+        &self.data
+    }
+
+    /// Typed validation errors of all data blocks, in source order.
+    pub fn data_errors(&self) -> &[DataError] {
+        &self.data_errors
+    }
+
+    /// The validated data block with this id.
+    pub fn data(&self, id: &str) -> Result<&DataBlock, DataLookupError> {
+        if !self.profile.extensions_enabled {
+            return Err(DataLookupError::ExtensionsOff);
+        }
+        let defs: Vec<&Extension> = self
+            .extensions
+            .iter()
+            .filter(|e| e.id() == Some(id))
+            .collect();
+        match defs.as_slice() {
+            [] => Err(DataLookupError::NotFound { id: id.into() }),
+            [one] => match one.kind {
+                ExtensionKind::Data { .. } | ExtensionKind::Table { .. } => self
+                    .data
+                    .iter()
+                    .find(|b| b.span.start == one.span.start)
+                    .ok_or_else(|| DataLookupError::Invalid {
+                        id: id.into(),
+                        errors: self
+                            .data_errors
+                            .iter()
+                            .filter(|e| {
+                                e.span.start >= one.span.start && e.span.end <= one.span.end
+                            })
+                            .cloned()
+                            .collect(),
+                    }),
+                _ => Err(DataLookupError::NotData { id: id.into() }),
+            },
+            many => Err(DataLookupError::Duplicate {
+                id: id.into(),
+                spans: many.iter().map(|e| e.span).collect(),
+            }),
+        }
+    }
+
+    /// The JSON value of the `markright-data` block with this id.
+    pub fn json(&self, id: &str) -> Result<&JsonValue, DataLookupError> {
+        match &self.data(id)?.value {
+            DataValue::Json(v) => Ok(v),
+            DataValue::Table(_) => Err(DataLookupError::WrongType {
+                id: id.into(),
+                expected: "JSON block",
+            }),
+        }
+    }
+
+    /// The typed table of the `markright-table` block with this id.
+    pub fn table(&self, id: &str) -> Result<&Table, DataLookupError> {
+        match &self.data(id)?.value {
+            DataValue::Table(t) => Ok(t),
+            DataValue::Json(_) => Err(DataLookupError::WrongType {
+                id: id.into(),
+                expected: "typed table",
+            }),
+        }
     }
 }
 
@@ -331,7 +446,7 @@ impl<'s> Recognizer<'s> {
             );
             return;
         }
-        if word != "markright-data" && word != "markright-js" {
+        if !matches!(word, "markright-data" | "markright-table" | "markright-js") {
             self.diag(
                 "unknown-extension",
                 Severity::Warning,
@@ -339,7 +454,8 @@ impl<'s> Recognizer<'s> {
                 end,
                 format!(
                     "`{word}` is not a Markright 0.1 block. It is kept and shown as an ordinary \
-                     code block. Markright 0.1 defines `markright-data` and `markright-js`."
+                     code block. Markright 0.1 defines `markright-data`, `markright-table` and \
+                     `markright-js`."
                 ),
             );
             return;
@@ -357,7 +473,7 @@ impl<'s> Recognizer<'s> {
             );
             return;
         }
-        match parse_fence_info(info) {
+        match parse_fence_info(info, self.body(start, end)) {
             Some(kind) => self.push(kind, start, end),
             None => self.diag(
                 "invalid-fence-attributes",
@@ -366,11 +482,21 @@ impl<'s> Recognizer<'s> {
                 end,
                 format!(
                     "The `{word}` block header `{info}` is not valid. Use `markright-data \
-                     id=\"name\"` or `markright-js id=\"name\" inputs=\"a,b\"`. The block is \
+                     id=\"name\"`, `markright-table id=\"name\" columns=\"a:string\"` or `markright-js id=\"name\" inputs=\"a,b\"`. The block is \
                      kept as code and not used."
                 ),
             ),
         }
+    }
+
+    /// Byte range of the body lines of a closed fence spanning `[start, end)`:
+    /// from the line after the opener to the start of the closer line.
+    fn body(&self, start: usize, end: usize) -> (usize, usize) {
+        let opener = self.index.line_of(start);
+        let closer = self.index.line_of(end.saturating_sub(1).max(start));
+        let s = self.index.line_start(opener + 1).unwrap_or(end).min(end);
+        let e = self.index.line_start(closer).unwrap_or(end).max(s);
+        (s, e)
     }
 
     fn block_directives<'a>(&mut self, node: &'a AstNode<'a>) {
@@ -624,7 +750,7 @@ fn is_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
-fn is_identifier(s: &str) -> bool {
+pub(crate) fn is_identifier(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(is_ident_char)
 }
 
@@ -681,11 +807,25 @@ fn parse_include(rest: &str) -> Option<ExtensionKind> {
     })
 }
 
-fn parse_fence_info(info: &str) -> Option<ExtensionKind> {
+fn parse_fence_info(info: &str, content: (usize, usize)) -> Option<ExtensionKind> {
     if let Some(rest) = info.strip_prefix("markright-data ") {
         let (id, tail) = attr(rest, "id")?;
-        return (tail.is_empty() && is_identifier(id))
-            .then(|| ExtensionKind::Data { id: id.into() });
+        return (tail.is_empty() && is_identifier(id)).then(|| ExtensionKind::Data {
+            id: id.into(),
+            content,
+        });
+    }
+    if let Some(rest) = info.strip_prefix("markright-table ") {
+        let (id, tail) = attr(rest, "id")?;
+        let (list, tail) = attr(tail.strip_prefix(' ')?, "columns")?;
+        if !tail.is_empty() || !is_identifier(id) {
+            return None;
+        }
+        return Some(ExtensionKind::Table {
+            id: id.into(),
+            columns: parse_columns(list)?,
+            content,
+        });
     }
     let rest = info.strip_prefix("markright-js ")?;
     let (id, tail) = attr(rest, "id")?;

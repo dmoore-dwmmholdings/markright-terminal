@@ -1,0 +1,703 @@
+[
+  {
+    "category": "structure",
+    "data": [
+      {
+        "id": "prices",
+        "json": {
+          "currency": "EUR",
+          "items": [
+            {
+              "price": 12.5,
+              "qty": 3,
+              "sku": "a-1"
+            }
+          ],
+          "note": null,
+          "open": true
+        }
+      }
+    ],
+    "diagnostics": [],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "# Prices\n\nProse before.\n\n```markright-data id=\"prices\"\n{\"currency\":\"EUR\",\"items\":[{\"sku\":\"a-1\",\"price\":12.50,\"qty\":3}],\"open\":true,\"note\":null}\n```\n\nProse after.\n",
+    "name": "json-object"
+  },
+  {
+    "category": "structure",
+    "data": [
+      {
+        "id": "n",
+        "json": 42
+      },
+      {
+        "id": "list",
+        "json": [
+          1,
+          "two",
+          false,
+          [],
+          {}
+        ]
+      }
+    ],
+    "diagnostics": [],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"n\"\n42\n```\n\n```markright-data id=\"list\"\n[1, \"two\", false, [], {}]\n```\n",
+    "name": "json-scalar-and-array"
+  },
+  {
+    "category": "structure",
+    "data": [
+      {
+        "id": "s",
+        "json": "tab\t quote\" slash/ é 😀"
+      }
+    ],
+    "diagnostics": [],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"s\"\n\"tab\\t quote\\\" slash\\/ \\u00e9 \\ud83d\\ude00\"\n```\n",
+    "name": "json-string-escapes"
+  },
+  {
+    "category": "line endings",
+    "data": [
+      {
+        "id": "c",
+        "json": {
+          "a": 1
+        }
+      }
+    ],
+    "diagnostics": [],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"c\"\r\n{\r\n  \"a\": 1\r\n}\r\n```\r\n",
+    "name": "json-crlf"
+  },
+  {
+    "category": "structure",
+    "data": [
+      {
+        "id": "t",
+        "json": {
+          "a": [
+            1,
+            2
+          ]
+        }
+      }
+    ],
+    "diagnostics": [],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "  ~~~~markright-data id=\"t\"\n  {\"a\": [1,\n    2]}\n  ~~~~\n",
+    "name": "json-tilde-indented-fence"
+  },
+  {
+    "category": "structure",
+    "data": [
+      {
+        "columns": [
+          "sku:string",
+          "qty:integer",
+          "price:decimal",
+          "active:boolean"
+        ],
+        "id": "stock",
+        "rows": [
+          [
+            "a|1",
+            3,
+            {
+              "decimal": "12.50"
+            },
+            true
+          ],
+          [
+            "b-2",
+            -7,
+            {
+              "decimal": "0"
+            },
+            false
+          ]
+        ]
+      }
+    ],
+    "diagnostics": [],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-table id=\"stock\" columns=\"sku:string,qty:integer,price:decimal,active:boolean\"\n| sku | qty | price | active |\n| :-- | --: | ----: | :----: |\n| a\\|1 | 3 | 12.50 | true |\n| b-2 | -7 | 0 | false |\n```\n",
+    "name": "table-typed"
+  },
+  {
+    "category": "structure",
+    "data": [
+      {
+        "columns": [
+          "a:string"
+        ],
+        "id": "empty",
+        "rows": []
+      }
+    ],
+    "diagnostics": [],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-table id=\"empty\" columns=\"a:string\"\n| a |\n| --- |\n```\n",
+    "name": "table-header-only"
+  },
+  {
+    "category": "line endings",
+    "data": [
+      {
+        "columns": [
+          "n:integer"
+        ],
+        "id": "t",
+        "rows": [
+          [
+            1
+          ]
+        ]
+      }
+    ],
+    "diagnostics": [],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-table id=\"t\" columns=\"n:integer\"\r\n| n |\r\n|---|\r\n| 1 |\r\n```\r\n",
+    "name": "table-crlf"
+  },
+  {
+    "category": "no reinterpretation",
+    "data": [],
+    "diagnostics": [],
+    "errors": [],
+    "extension": ".md",
+    "markdown": "```markright-data id=\"a\"\n{\"a\":1}\n```\n\n```markright-table id=\"t\" columns=\"a:string\"\n| a |\n| - |\n| x |\n```\n",
+    "name": "md-is-not-reinterpreted"
+  },
+  {
+    "category": "no reinterpretation",
+    "data": [],
+    "diagnostics": [
+      "unsupported-format-version"
+    ],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "<!-- markright: 9.9 -->\n\n```markright-data id=\"a\"\n{\"a\":1}\n```\n",
+    "name": "bad-marker-turns-data-off"
+  },
+  {
+    "category": "no reinterpretation",
+    "data": [],
+    "diagnostics": [],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "| a | b |\n| - | - |\n| 1 | 2 |\n",
+    "name": "gfm-table-is-not-data"
+  },
+  {
+    "category": "no reinterpretation",
+    "data": [],
+    "diagnostics": [
+      "extension-in-container"
+    ],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "- item\n\n  ```markright-data id=\"a\"\n  1\n  ```\n",
+    "name": "data-in-list-is-not-data"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "data-empty"
+    ],
+    "errors": [
+      {
+        "block": "e",
+        "code": "data-empty",
+        "line": 1,
+        "text": "```markright-data id=\"e\"\n```"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"e\"\n```\n",
+    "name": "json-empty"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "data-invalid-json"
+    ],
+    "errors": [
+      {
+        "block": "bad",
+        "code": "data-invalid-json",
+        "line": 6,
+        "text": "}"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "Text.\n\n```markright-data id=\"bad\"\n{\n  \"a\": 1,\n}\n```\n",
+    "name": "json-trailing-comma"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "data-invalid-json"
+    ],
+    "errors": [
+      {
+        "block": "two",
+        "code": "data-invalid-json",
+        "line": 2,
+        "text": "2"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"two\"\n1 2\n```\n",
+    "name": "json-two-values"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "data-duplicate-key"
+    ],
+    "errors": [
+      {
+        "block": "dup",
+        "code": "data-duplicate-key",
+        "line": 3,
+        "text": "\"a\""
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"dup\"\n{\"a\": 1,\n \"a\": 2}\n```\n",
+    "name": "json-duplicate-key"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "data-unsafe-integer"
+    ],
+    "errors": [
+      {
+        "block": "big",
+        "code": "data-unsafe-integer",
+        "line": 2,
+        "text": "9007199254740992"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"big\"\n{\"id\": 9007199254740992}\n```\n",
+    "name": "json-unsafe-integer"
+  },
+  {
+    "category": "structure",
+    "data": [
+      {
+        "id": "edge",
+        "json": [
+          9007199254740991,
+          -9007199254740991
+        ]
+      }
+    ],
+    "diagnostics": [],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"edge\"\n[9007199254740991, -9007199254740991]\n```\n",
+    "name": "json-safe-integer-edge"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "data-number-out-of-range"
+    ],
+    "errors": [
+      {
+        "block": "inf",
+        "code": "data-number-out-of-range",
+        "line": 2,
+        "text": "1e400"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"inf\"\n1e400\n```\n",
+    "name": "json-number-out-of-range"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "data-invalid-json"
+    ],
+    "errors": [
+      {
+        "block": "z",
+        "code": "data-invalid-json",
+        "line": 2,
+        "text": "0"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"z\"\n012\n```\n",
+    "name": "json-leading-zero"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "data-invalid-json"
+    ],
+    "errors": [
+      {
+        "block": "u",
+        "code": "data-invalid-json",
+        "line": 2,
+        "text": "\\"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"u\"\n\"\\ud800\"\n```\n",
+    "name": "json-lone-surrogate"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "data-invalid-json"
+    ],
+    "errors": [
+      {
+        "block": "c",
+        "code": "data-invalid-json",
+        "line": 2,
+        "text": "\t"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"c\"\n\"a\tb\"\n```\n",
+    "name": "json-raw-control-char"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "data-invalid-json"
+    ],
+    "errors": [
+      {
+        "block": "y",
+        "code": "data-invalid-json",
+        "line": 2,
+        "text": "a"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"y\"\na: 1\n```\n",
+    "name": "json-not-json-yaml"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "data-invalid-json"
+    ],
+    "errors": [
+      {
+        "block": "e",
+        "code": "data-invalid-json",
+        "line": 4,
+        "text": "n"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "😀 prose\n\n```markright-data id=\"e\"\n[\"😀\", nope]\n```\n",
+    "name": "json-error-after-emoji"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "table-ambiguous-value",
+      "table-ambiguous-value",
+      "table-ambiguous-value",
+      "table-ambiguous-value",
+      "table-ambiguous-value",
+      "table-ambiguous-value",
+      "table-ambiguous-value",
+      "table-ambiguous-value",
+      "table-ambiguous-value",
+      "table-ambiguous-value",
+      "table-ambiguous-value",
+      "table-ambiguous-value"
+    ],
+    "errors": [
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 4,
+        "text": "1,000"
+      },
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 4,
+        "text": "1e3"
+      },
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 4,
+        "text": "yes"
+      },
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 5,
+        "text": "+5"
+      },
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 5,
+        "text": ".5"
+      },
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 5,
+        "text": "TRUE"
+      },
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 6,
+        "text": "01"
+      },
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 6,
+        "text": "-0"
+      },
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 6,
+        "text": "1"
+      },
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 6,
+        "text": "| 01 | -0 | 1 |  |"
+      },
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 7,
+        "text": "9007199254740992"
+      },
+      {
+        "block": "amb",
+        "code": "table-ambiguous-value",
+        "line": 7,
+        "text": "1.5.0"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-table id=\"amb\" columns=\"n:integer,d:decimal,b:boolean,s:string\"\n| n | d | b | s |\n|---|---|---|---|\n| 1,000 | 1e3 | yes | ok |\n| +5 | .5 | TRUE | ok |\n| 01 | -0 | 1 |  |\n| 9007199254740992 | 1.5.0 | false | ok |\n```\n",
+    "name": "table-ambiguous-values"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "table-header-mismatch"
+    ],
+    "errors": [
+      {
+        "block": "h",
+        "code": "table-header-mismatch",
+        "line": 2,
+        "text": "| b | a |"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-table id=\"h\" columns=\"a:string,b:integer\"\n| b | a |\n|---|---|\n| x | 1 |\n```\n",
+    "name": "table-header-mismatch"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "table-row-shape",
+      "table-row-shape",
+      "table-row-shape",
+      "table-row-shape"
+    ],
+    "errors": [
+      {
+        "block": "r",
+        "code": "table-row-shape",
+        "line": 4,
+        "text": "| x |"
+      },
+      {
+        "block": "r",
+        "code": "table-row-shape",
+        "line": 5,
+        "text": "| y | 2"
+      },
+      {
+        "block": "r",
+        "code": "table-row-shape",
+        "line": 6,
+        "text": "\n"
+      },
+      {
+        "block": "r",
+        "code": "table-row-shape",
+        "line": 7,
+        "text": "| z | 3 | 4 |"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-table id=\"r\" columns=\"a:string,b:integer\"\n| a | b |\n|---|---|\n| x |\n| y | 2\n\n| z | 3 | 4 |\n```\n",
+    "name": "table-row-shape"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "table-invalid-delimiter"
+    ],
+    "errors": [
+      {
+        "block": "d",
+        "code": "table-invalid-delimiter",
+        "line": 3,
+        "text": "| x |"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-table id=\"d\" columns=\"a:string\"\n| a |\n| x |\n```\n",
+    "name": "table-invalid-delimiter"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "table-invalid-delimiter"
+    ],
+    "errors": [
+      {
+        "block": "d",
+        "code": "table-invalid-delimiter",
+        "line": 2,
+        "text": "| a |"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-table id=\"d\" columns=\"a:string\"\n| a |\n```\n",
+    "name": "table-missing-delimiter"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "table-duplicate-column"
+    ],
+    "errors": [
+      {
+        "block": "dc",
+        "code": "table-duplicate-column",
+        "line": 2,
+        "text": "| a | a |"
+      }
+    ],
+    "extension": ".mrk",
+    "markdown": "```markright-table id=\"dc\" columns=\"a:string,a:integer\"\n| a | a |\n|---|---|\n```\n",
+    "name": "table-duplicate-column"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "invalid-fence-attributes"
+    ],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-table id=\"t\" columns=\"a:float\"\n| a |\n|---|\n```\n",
+    "name": "table-unknown-column-type"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "invalid-fence-attributes"
+    ],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-table columns=\"a:string\" id=\"t\"\n| a |\n|---|\n```\n",
+    "name": "table-reordered-attributes"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "invalid-fence-attributes"
+    ],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-table id=\"t\"\n| a |\n|---|\n```\n",
+    "name": "table-missing-columns"
+  },
+  {
+    "category": "errors",
+    "data": [
+      {
+        "id": "x",
+        "json": 1
+      },
+      {
+        "columns": [
+          "a:string"
+        ],
+        "id": "x",
+        "rows": []
+      }
+    ],
+    "diagnostics": [
+      "duplicate-id"
+    ],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"x\"\n1\n```\n\n```markright-table id=\"x\" columns=\"a:string\"\n| a |\n|---|\n```\n",
+    "name": "duplicate-data-ids"
+  },
+  {
+    "category": "errors",
+    "data": [],
+    "diagnostics": [
+      "unclosed-extension-fence"
+    ],
+    "errors": [],
+    "extension": ".mrk",
+    "markdown": "```markright-data id=\"open\"\n{\"a\": 1}\n",
+    "name": "unclosed-data-fence"
+  }
+]

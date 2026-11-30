@@ -26,6 +26,8 @@ include   = '::include{src="' target '"' [ ' headingOffset="' ('0'|'1'|'2'|'3'|'
 snippet   = ':::snippet{id="' identifier '"}' trailing-space newline { body-line newline } ':::' trailing-space
 fence-info-data   = 'markright-data id="' identifier '"'
 fence-info-script = 'markright-js id="' identifier '"' [ ' inputs="' identifier { ',' identifier } '"' ]
+fence-info-table  = 'markright-table id="' identifier '" columns="' column { ',' column } '"'
+column            = identifier ':' ('string'|'integer'|'decimal'|'boolean')
 ```
 
 `newline` is LF, CRLF or CR. `trailing-space` is zero or more ASCII spaces/tabs. A snippet body has zero or more complete lines, so an opener immediately followed on the next line by its closer is empty. The closer may end at EOF; otherwise its line terminator is preserved. `body-line` is interpreted with the fence/ownership and non-nesting rules below.
@@ -36,7 +38,22 @@ Include targets are opaque syntax. Relative paths resolve against the source doc
 
 Snippet regions are non-nesting in 0.1. A body may contain ordinary Markdown and inert data/script fences. The standalone closing marker closes the current region only outside fences/owned inline contexts. Nested/unclosed/duplicate regions preserve original source and report diagnostics; affected regions cannot be resolved as if valid.
 
-Named data fence bodies support **JSON only** in 0.1. Parse RFC 8259 JSON with duplicate-key and size/depth validation before exposure; preserve original numeric tokens and require an explicit exact-integer representation when values exceed the host's safe numeric range. These semantics are MRK-16 work, not performed by the inert scanner. GFM tables remain ordinary document tables. Explicit typed table-to-data declarations and YAML/TOML data fences are reserved, not accepted silently as JSON or exposed by scraping display text.
+Named data fence bodies support **JSON only** in 0.1. Parse RFC 8259 JSON with duplicate-key and size/depth validation before exposure; preserve original numeric tokens and require an explicit exact-integer representation when values exceed the host's safe numeric range. These semantics are MRK-16 work, not performed by the inert scanner. GFM tables remain ordinary document tables. YAML/TOML data fences are reserved, not accepted silently as JSON or exposed by scraping display text. The reserved typed table-to-data declaration is the `markright-table` fence below (MRK-16); a GFM table outside it is never data.
+
+### Structured data (MRK-16)
+
+The core (`core/src/data.rs`) validates every `markright-data` and `markright-table` block of a `.mrk` file before it exposes it through the read-only document API (`Document::data`, `json`, `table`, `data_blocks`, `data_errors`). A `.md` file, or a `.mrk` file whose marker turned extensions off, has no data blocks. Callers never scrape rendered HTML: the HTML export shows both block kinds as ordinary code blocks, valid or not, and data validation never changes how prose renders.
+
+- Ids: the `id` attribute is the stable id. It does not depend on position. Data, table, script and snippet ids share one namespace; a duplicated id gets `duplicate-id` and cannot be fetched (`Duplicate`).
+- JSON (`markright-data`): one RFC 8259 value. Duplicate object keys, trailing text, leading zeros, raw control characters and unpaired surrogate escapes are errors. Number tokens are kept exactly as written. An integer token outside +/-(2^53 - 1) is rejected (`data-unsafe-integer`); write it as a JSON string. A number that is not a finite double is rejected (`data-number-out-of-range`).
+- Typed table (`markright-table`): line 1 is the header row and must list the declared column names in order; line 2 is a delimiter row (`---`, `:--`, `--:`, `:-:`); each later line is one data row. Every row starts and ends with `|` and has exactly one cell per column; blank lines are not allowed. `\|` stands for `|` in a cell. Cells are trimmed of spaces and tabs, then must be exactly one value of the column type, or the block is rejected with `table-ambiguous-value`:
+  - `string`: nonempty text (there is no null or empty value in 0.1).
+  - `integer`: `-?(0|[1-9][0-9]*)` within +/-(2^53 - 1); no `+`, separators, exponent or `-0`.
+  - `decimal`: `-?(0|[1-9][0-9]*)(\.[0-9]+)?`, kept as its exact token; no exponent, `.5`, separators or negative zero.
+  - `boolean`: `true` or `false` only.
+- Errors are typed (`DataErrorKind`, stable `code`) with a byte, UTF-16 and line span into the exact source, and also appear as error diagnostics. A block with any error exposes no data (`Invalid` lists its errors). Codes: `data-empty`, `data-invalid-json`, `data-duplicate-key`, `data-too-deep`, `data-unsafe-integer`, `data-number-out-of-range`, `data-too-large`, `data-document-too-large`, `data-too-many-blocks`, `table-duplicate-column`, `table-too-many-columns`, `table-too-many-rows`, `table-header-mismatch`, `table-invalid-delimiter`, `table-row-shape`, `table-ambiguous-value`.
+- Default limits (`DataLimits`; a host can make them stricter): 1 MiB per block body, 8 MiB for all data block bodies in one document, 256 data blocks, JSON depth 64, 10 000 table data rows, 64 table columns, 32 reported errors per block. A block over a limit is rejected, never cut. Blocks are counted in source order, so the block that crosses a document limit and every data block after it are rejected.
+- Fixtures: `fixtures/data-blocks-0.1.json` (run by `core/tests/data.rs`).
 
 Script fence bodies are opaque source at format parsing time. They never execute on parse/open/import/sync. Declared input IDs are comma-separated without whitespace. Language/runtime/host API versions and trust/hash validation are separate contracts, completed through MRK-10/12 and implemented in MRK-22–24. Unknown language/runtime versions cannot run. Static readers can always show the source and labeled inert snapshots.
 
