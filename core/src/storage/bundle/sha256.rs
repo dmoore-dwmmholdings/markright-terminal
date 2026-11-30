@@ -59,36 +59,96 @@ fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
     }
 }
 
+/// Incremental SHA-256, so a bundle entry is hashed while it streams to
+/// disk (MRK-81) instead of after it is read into memory.
+#[derive(Debug, Clone)]
+pub struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    filled: usize,
+    len: u64,
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256 {
+    pub fn new() -> Self {
+        Self {
+            h: H0,
+            buf: [0; 64],
+            filled: 0,
+            len: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.len = self.len.wrapping_add(data.len() as u64);
+        if self.filled > 0 {
+            let take = (64 - self.filled).min(data.len());
+            self.buf[self.filled..self.filled + take].copy_from_slice(&data[..take]);
+            self.filled += take;
+            data = &data[take..];
+            if self.filled < 64 {
+                return;
+            }
+            let block = self.buf;
+            compress(&mut self.h, &block);
+            self.filled = 0;
+        }
+        let (blocks, rest) = data.as_chunks::<64>();
+        for block in blocks {
+            compress(&mut self.h, block);
+        }
+        self.buf[..rest.len()].copy_from_slice(rest);
+        self.filled = rest.len();
+    }
+
+    pub fn finish(mut self) -> [u8; 32] {
+        let rest = self.filled;
+        let mut tail = [0u8; 128];
+        tail[..rest].copy_from_slice(&self.buf[..rest]);
+        tail[rest] = 0x80;
+        let len = if rest < 56 { 64 } else { 128 };
+        let bits = self.len.wrapping_mul(8);
+        tail[len - 8..len].copy_from_slice(&bits.to_be_bytes());
+        for block in tail[..len].as_chunks::<64>().0 {
+            compress(&mut self.h, block);
+        }
+        let mut out = [0u8; 32];
+        for (i, v) in self.h.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&v.to_be_bytes());
+        }
+        out
+    }
+
+    /// Lowercase hexadecimal digest.
+    pub fn finish_hex(self) -> String {
+        hex(&self.finish())
+    }
+}
+
 /// The SHA-256 digest of `data`.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut h = H0;
-    let (blocks, rest) = data.as_chunks::<64>();
-    for block in blocks {
-        compress(&mut h, block);
+    let mut s = Sha256::new();
+    s.update(data);
+    s.finish()
+}
+
+fn hex(digest: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for b in digest {
+        s.push_str(&format!("{b:02x}"));
     }
-    let mut tail = [0u8; 128];
-    tail[..rest.len()].copy_from_slice(rest);
-    tail[rest.len()] = 0x80;
-    let len = if rest.len() < 56 { 64 } else { 128 };
-    let bits = (data.len() as u64).wrapping_mul(8);
-    tail[len - 8..len].copy_from_slice(&bits.to_be_bytes());
-    for block in tail[..len].as_chunks::<64>().0 {
-        compress(&mut h, block);
-    }
-    let mut out = [0u8; 32];
-    for (i, v) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_be_bytes());
-    }
-    out
+    s
 }
 
 /// Lowercase hexadecimal SHA-256 of `data`.
 pub fn sha256_hex(data: &[u8]) -> String {
-    let mut s = String::with_capacity(64);
-    for b in sha256(data) {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
+    hex(&sha256(data))
 }
 
 #[cfg(test)]
@@ -235,6 +295,24 @@ mod tests {
                 let mut d = data.clone();
                 d[i] ^= 1 << bit;
                 assert_ne!(super::sha256(&d), base, "byte {i} bit {bit}");
+            }
+        }
+    }
+
+    /// MRK-81: the incremental hasher equals the one-shot hash for every
+    /// split of the input into two or three updates.
+    #[test]
+    fn incremental_updates_match_one_shot() {
+        let data: Vec<u8> = (0..300u32).map(|i| (i * 31 + 7) as u8).collect();
+        for n in [0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 200, 300] {
+            let want = sha256_hex(&data[..n]);
+            for a in 0..=n {
+                let b = (a + 13).min(n);
+                let mut s = super::Sha256::new();
+                s.update(&data[..a]);
+                s.update(&data[a..b]);
+                s.update(&data[b..n]);
+                assert_eq!(s.finish_hex(), want, "n={n} a={a} b={b}");
             }
         }
     }

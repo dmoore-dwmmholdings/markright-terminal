@@ -42,11 +42,20 @@ pub trait Fs: fmt::Debug + Send + Sync {
     /// Create a new file (it must not exist), write `data` and flush it to
     /// stable storage.
     fn write_new(&self, path: &Path, data: &[u8]) -> io::Result<()>;
+    /// Create a new file (it must not exist), copy `src` into it through a
+    /// fixed-size buffer and flush it to stable storage. Returns the number
+    /// of bytes written. Memory use does not depend on the size of `src`.
+    fn write_new_from(&self, path: &Path, src: &mut dyn Read) -> io::Result<u64>;
     /// Create a new file with the contents of `from`, flushed to stable
     /// storage. Returns the number of bytes copied.
     fn copy_new(&self, from: &Path, to: &Path, limit: u64) -> io::Result<u64>;
     /// Atomically rename, replacing `to` if it exists.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Rename only if `to` does not exist; otherwise fail with
+    /// `io::ErrorKind::AlreadyExists` and change nothing (MRK-81). The
+    /// check and the rename are one atomic step where the platform has
+    /// one; see [`rename_noreplace`] for the fallback.
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Create a hard link. Fails if `to` exists (no-clobber publish).
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
@@ -102,6 +111,141 @@ fn read_limited(mut file: impl Read, limit: u64) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
+/// Buffer size for streamed writes ([`Fs::write_new_from`]).
+pub const STREAM_BUFFER: usize = 64 * 1024;
+
+/// Copy `src` to `out` through one [`STREAM_BUFFER`]-sized buffer.
+fn copy_bounded(src: &mut dyn Read, out: &mut dyn Write) -> io::Result<u64> {
+    let mut buf = vec![0u8; STREAM_BUFFER];
+    let mut total: u64 = 0;
+    loop {
+        let n = match src.read(&mut buf) {
+            Ok(0) => return Ok(total),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        out.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+}
+
+/// Rename `from` to `to` only if `to` does not exist (MRK-81).
+///
+/// - macOS and iOS: `renameatx_np` with `RENAME_EXCL`, one atomic step.
+/// - Linux (glibc): `renameat2` with `RENAME_NOREPLACE`, one atomic step.
+/// - Elsewhere, or where the volume does not support the flag (`ENOTSUP`,
+///   `EINVAL`, `ENOSYS`, e.g. some network or FAT volumes): the fallback
+///   checks `to` and then renames. That leaves a short race in which a
+///   folder created at `to` by another process can be replaced. `rename`
+///   never replaces a non-empty folder, so only an empty folder can be
+///   lost that way. On Windows, `rename` of a folder never replaces an
+///   existing folder.
+pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(any(target_vendor = "apple", all(target_os = "linux", target_env = "gnu")))]
+    {
+        match exclusive::rename(from, to) {
+            Err(e) if exclusive::unsupported(&e) => {}
+            other => return other,
+        }
+    }
+    rename_checked(from, to)
+}
+
+/// The fallback of [`rename_noreplace`]: check, then rename (not atomic).
+fn rename_checked(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "the destination already exists",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(any(target_vendor = "apple", all(target_os = "linux", target_env = "gnu")))]
+mod exclusive {
+    use std::ffi::{CString, c_char, c_int, c_uint};
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[cfg(target_vendor = "apple")]
+    const AT_FDCWD: c_int = -2;
+    #[cfg(target_vendor = "apple")]
+    const RENAME_EXCL: c_uint = 0x0000_0004;
+    #[cfg(target_os = "linux")]
+    const AT_FDCWD: c_int = -100;
+    #[cfg(target_os = "linux")]
+    const RENAME_NOREPLACE: c_uint = 1;
+
+    #[cfg(target_vendor = "apple")]
+    unsafe extern "C" {
+        // <stdio.h>, macOS 10.12+ and iOS 10+.
+        fn renameatx_np(
+            fromfd: c_int,
+            from: *const c_char,
+            tofd: c_int,
+            to: *const c_char,
+            flags: c_uint,
+        ) -> c_int;
+    }
+
+    #[cfg(target_os = "linux")]
+    unsafe extern "C" {
+        // <stdio.h>, glibc 2.28+.
+        fn renameat2(
+            olddirfd: c_int,
+            oldpath: *const c_char,
+            newdirfd: c_int,
+            newpath: *const c_char,
+            flags: c_uint,
+        ) -> c_int;
+    }
+
+    fn c_path(p: &Path) -> io::Result<CString> {
+        CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
+    }
+
+    pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+        let (from, to) = (c_path(from)?, c_path(to)?);
+        // SAFETY: both pointers are valid NUL-terminated strings that
+        // outlive the call; the function reads them and nothing else.
+        #[cfg(target_vendor = "apple")]
+        let rc =
+            unsafe { renameatx_np(AT_FDCWD, from.as_ptr(), AT_FDCWD, to.as_ptr(), RENAME_EXCL) };
+        // SAFETY: as above.
+        #[cfg(target_os = "linux")]
+        let rc = unsafe {
+            renameat2(
+                AT_FDCWD,
+                from.as_ptr(),
+                AT_FDCWD,
+                to.as_ptr(),
+                RENAME_NOREPLACE,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    /// The volume or kernel does not support the exclusive flag.
+    pub(super) fn unsupported(e: &io::Error) -> bool {
+        // ENOTSUP is 45 on Apple and 95 on Linux; EINVAL 22; ENOSYS is 78
+        // on Apple and 38 on Linux.
+        #[cfg(target_vendor = "apple")]
+        const CODES: [i32; 3] = [45, 22, 78];
+        #[cfg(target_os = "linux")]
+        const CODES: [i32; 3] = [95, 22, 38];
+        e.raw_os_error().is_some_and(|c| CODES.contains(&c))
+    }
+}
+
 fn kind_of(meta: &fs::Metadata) -> EntryKind {
     let t = meta.file_type();
     if t.is_symlink() {
@@ -126,6 +270,13 @@ impl Fs for RealFs {
         file.sync_all()
     }
 
+    fn write_new_from(&self, path: &Path, src: &mut dyn Read) -> io::Result<u64> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let n = copy_bounded(src, &mut file)?;
+        file.sync_all()?;
+        Ok(n)
+    }
+
     fn copy_new(&self, from: &Path, to: &Path, limit: u64) -> io::Result<u64> {
         let source = File::open(from)?;
         if !source.metadata()?.is_file() {
@@ -148,6 +299,10 @@ impl Fs for RealFs {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         fs::rename(from, to)
+    }
+
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        rename_noreplace(from, to)
     }
 
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -365,6 +520,22 @@ impl Fs for FaultFs {
         file.sync_all()
     }
 
+    fn write_new_from(&self, path: &Path, src: &mut dyn Read) -> io::Result<u64> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        if let Err(e) = self.check(Op::Write, path) {
+            // As in `write_new`: part of the data arrives before the error.
+            let mut part = [0u8; 512];
+            if let Ok(n) = src.read(&mut part) {
+                let _ = file.write_all(&part[..n / 2]);
+            }
+            return Err(e);
+        }
+        let n = copy_bounded(src, &mut file)?;
+        self.check(Op::Sync, path)?;
+        file.sync_all()?;
+        Ok(n)
+    }
+
     fn copy_new(&self, from: &Path, to: &Path, limit: u64) -> io::Result<u64> {
         self.check(Op::Copy, to)?;
         self.inner.copy_new(from, to, limit)
@@ -373,6 +544,11 @@ impl Fs for FaultFs {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.check(Op::Rename, to)?;
         self.inner.rename(from, to)
+    }
+
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.check(Op::Rename, to)?;
+        self.inner.rename_noreplace(from, to)
     }
 
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
