@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import MarkrightCore
+import MarkrightLivePreview
 import Observation
 import SwiftUI
 
@@ -25,7 +26,21 @@ import SwiftUI
     private(set) var recoveryCloseRequested = false
     @ObservationIgnored private var closeDecision: CheckedContinuation<Bool, Never>?
 
-    init(store: CollectionStore) { self.store = store }
+    /// The store's physical root, for reading images and includes inside
+    /// the open document's collection (MRK-70). Nil shows no media.
+    @ObservationIgnored private(set) var mediaRoot: URL?
+
+    init(store: CollectionStore, mediaRoot: URL? = nil) {
+        self.store = store
+        self.mediaRoot = mediaRoot
+    }
+
+    /// The media scope of `document`: its collection folder, never outside.
+    func mediaScope(for document: StoredDocument) -> LivePreviewMediaScope? {
+        guard let mediaRoot else { return nil }
+        let folder = mediaRoot.appendingPathComponent(document.collection, isDirectory: true)
+        return LivePreviewMediaScope(collection: folder, document: document.name)
+    }
 
     var status: String { session?.status ?? (isBusy ? "Working…" : "Choose a document or create a collection.") }
     var canCloseNow: Bool {
@@ -399,7 +414,7 @@ import SwiftUI
         let root = URL(fileURLWithPath: String(cString: physical), isDirectory: true)
             .appendingPathComponent("MarkrightCollectionsResearch", isDirectory: true)
         free(physical)
-        let model = MacCollectionWorkspaceModel(store: CollectionStore(root: root))
+        let model = MacCollectionWorkspaceModel(store: CollectionStore(root: root), mediaRoot: root)
         let next = MacCollectionWorkspaceWindowController(model: model)
         controller = next
         next.showWorkspace()
@@ -602,7 +617,8 @@ struct MacCollectionWorkspace: View {
                                     isEditable: !model.isBusy && !model.hasNamingDialog,
                                     accessibilityLabel: model.editorMode == .reading ? "Document reading view" : "Document source",
                                     mode: model.editorMode,
-                                    kind: MacSourceEditor.kind(forFileName: session.document.name)) { value, composing, selection in
+                                    kind: MacSourceEditor.kind(forFileName: session.document.name),
+                                    mediaScope: model.mediaScope(for: session.document)) { value, composing, selection in
                         guard model.session?.id == session.id else { return }
                         let revision = session.model.sourceRevision
                         let wasComposing = session.model.composing

@@ -20,6 +20,9 @@ public struct LivePreviewTheme {
     public var secondaryColor: PlatformColor
     public var linkColor: PlatformColor
     public var codeBackground: PlatformColor
+    /// Space reserved below a block for each image or include it shows
+    /// (MRK-70). 0, the default, reserves none: the host shows no media.
+    public var mediaBlockHeight: CGFloat = 0
 
     public init(size: CGFloat = 14) {
         font = .systemFont(ofSize: size)
@@ -69,7 +72,7 @@ public struct LivePreviewStyler {
             guard range.length > 0 || decoration.range.length == 0, NSMaxRange(decoration.range) <= length else {
                 continue
             }
-            style(decoration.role, range: range, in: text)
+            style(decoration, range: range, in: text)
         }
     }
 
@@ -91,7 +94,7 @@ public struct LivePreviewStyler {
             text.setAttributes(theme.baseAttributes, range: range)
             for decoration in decorations where NSMaxRange(decoration.range) <= length {
                 let clipped = NSIntersectionRange(decoration.range, range)
-                if clipped.length > 0 { style(decoration.role, range: clipped, in: text) }
+                if clipped.length > 0 { style(decoration, range: clipped, in: text) }
             }
         }
     }
@@ -113,7 +116,27 @@ public struct LivePreviewStyler {
         }
     }
 
-    private func style(_ role: PreviewRole, range: NSRange, in text: NSMutableAttributedString) {
+    /// The width of one monospaced column, for table pads.
+    private var columnWidth: CGFloat {
+        let space = NSAttributedString(string: " ", attributes: [.font: theme.codeFont])
+        return space.size().width
+    }
+
+    /// The last line of `range` in `text`, without its line break. Media
+    /// space goes under it only, so a block's other lines keep their
+    /// spacing. It depends only on the decoration's whole range, so a
+    /// clipped apply gives the same result.
+    static func lastLine(of range: NSRange, in text: NSString) -> NSRange {
+        var end = NSMaxRange(range)
+        while end > range.location, [0x0A, 0x0D].contains(text.character(at: end - 1)) { end -= 1 }
+        let search = NSRange(location: range.location, length: end - range.location)
+        let br = text.rangeOfCharacter(from: .newlines, options: .backwards, range: search)
+        let start = br.location == NSNotFound ? range.location : NSMaxRange(br)
+        return NSRange(location: start, length: end - start)
+    }
+
+    private func style(_ decoration: PreviewDecoration, range: NSRange, in text: NSMutableAttributedString) {
+        let role = decoration.role
         text.addAttribute(.markrightRole, value: String(describing: role), range: range)
         switch role {
         case .syntax:
@@ -144,6 +167,24 @@ public struct LivePreviewStyler {
             text.addAttributes([.font: theme.codeFont, .backgroundColor: theme.codeBackground], range: range)
         case .table, .html, .directive:
             text.addAttribute(.font, value: theme.codeFont, range: range)
+        case .tablePipe, .tableDelimiter:
+            text.addAttribute(.foregroundColor, value: theme.secondaryColor, range: range)
+        case .tableHeader:
+            addTraits(italic: false, bold: true, range: range, in: text)
+        case .tablePad(let columns):
+            // Space after the cell's last character lines up the next pipe.
+            text.addAttribute(.kern, value: CGFloat(columns) * columnWidth, range: range)
+        case .imageTarget, .includeTarget:
+            // Marked by `.markrightRole` above; the host resolves them.
+            break
+        case .mediaBlock(let count):
+            guard theme.mediaBlockHeight > 0, count > 0 else { break }
+            let last = Self.lastLine(of: decoration.range, in: text.string as NSString)
+            let target = NSIntersectionRange(last, range)
+            guard target.length > 0 else { break }
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.paragraphSpacing = CGFloat(count) * theme.mediaBlockHeight
+            text.addAttribute(.paragraphStyle, value: paragraph, range: target)
         }
     }
 

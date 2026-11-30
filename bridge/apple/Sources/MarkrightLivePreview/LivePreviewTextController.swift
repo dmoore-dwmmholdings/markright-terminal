@@ -38,6 +38,9 @@ public final class LivePreviewTextController: NSObject {
     public private(set) var lastError: PreviewError?
     /// Count of restyles applied. Tests and diagnostics use it.
     public private(set) var restyleCount = 0
+    /// Called after each restyle with the applied preview (nil after an
+    /// error). Hosts use it to place media views (MRK-70).
+    public var onApply: (@MainActor (LivePreview?) -> Void)?
 
     private var isApplying = false
     private let session = LivePreviewSession()
@@ -169,5 +172,6 @@ public final class LivePreviewTextController: NSObject {
         if self.selection != selection {
             self.selection = selection
         }
+        onApply?(preview)
     }
 }

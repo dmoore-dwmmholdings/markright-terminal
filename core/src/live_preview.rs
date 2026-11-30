@@ -24,6 +24,14 @@
 //!   expected delimiter characters. Anything unexpected stays visible.
 //! - Raw HTML, includes and scripts are never interpreted here: they get a
 //!   literal role and keep all their source visible.
+//! - Tables (MRK-70): a GFM table, and the body of a valid `markright-table`
+//!   block, get grid roles: header and delimiter rows, checked pipes, and a
+//!   pad after the last character of each cell so the pipes line up. Widths
+//!   count visible characters (hidden syntax does not count); wide and
+//!   emoji characters count as one column.
+//! - Images and includes (MRK-70): the core marks the verified target bytes
+//!   and the block a host may follow with a preview. It never reads a file
+//!   or a URL; the host resolves targets inside the document's collection.
 //! - Limits are reported as errors; nothing is cut.
 
 use crate::document::{Document, ExtensionKind, ParseError, ParseOptions};
@@ -64,8 +72,18 @@ pub enum Role {
     FenceMarker,
     /// Body of a fenced or indented code block.
     CodeBlock,
-    /// A GFM table, kept as literal source in this version.
+    /// A GFM table or a valid `markright-table` body, shown as a grid:
+    /// monospaced, with the roles below on its rows.
     Table,
+    /// One unescaped `|` cell separator of a table row.
+    TablePipe,
+    /// The header row of a table.
+    TableHeader,
+    /// The delimiter row of a table (`| --- | :-: |`).
+    TableDelimiter,
+    /// Extra space after this one character, in columns of the monospaced
+    /// advance, so the next pipe lines up with its column (MRK-70).
+    TablePad(u16),
     /// Raw HTML (block or inline), shown as escaped literal text.
     Html,
     /// A Markright directive (include, file card, snippet marker, data,
@@ -73,7 +91,22 @@ pub enum Role {
     Directive,
     /// A thematic break.
     Rule,
+    /// The destination of an inline image, checked to equal the parsed URL.
+    /// The host may resolve it inside the document's collection; the core
+    /// never loads it.
+    ImageTarget,
+    /// The `src` value of an include directive, checked byte for byte.
+    IncludeTarget,
+    /// The lines of a block that the host may follow with this many media
+    /// previews (1-8): the block's image targets in order, or one include.
+    /// The core only reserves the place; it never reads the target.
+    MediaBlock(u8),
 }
+
+/// Most media previews one block asks for.
+pub const MAX_MEDIA_PER_BLOCK: u8 = 8;
+/// Largest table pad, in columns.
+pub const MAX_TABLE_PAD: u16 = 512;
 
 /// One decoration over exact source coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -510,6 +543,10 @@ impl<'s> Projector<'s, '_> {
         // Directive extensions are literal; remember them so nodes inside
         // them get no Markdown styling.
         let mut directive: Vec<(usize, usize)> = vec![];
+        // Byte ranges of the tables to lay out as grids.
+        let mut tables: Vec<(usize, usize)> = vec![];
+        // Blocks with image previews: block start -> (block end, count).
+        let mut media: Vec<(usize, usize, u8)> = vec![];
         for ext in doc.extensions() {
             let r = self.trimmed((ext.span.start, ext.span.end));
             match &ext.kind {
@@ -522,6 +559,42 @@ impl<'s> Projector<'s, '_> {
                         let close = (content.1, r.1);
                         if outside(close) {
                             self.push(close.0, close.1, Role::Directive);
+                        }
+                    }
+                }
+                ExtensionKind::Table { id, content, .. } => {
+                    directive.push(r);
+                    if !outside(r) {
+                        continue;
+                    }
+                    let body = self.trimmed(*content);
+                    // Only a valid typed table is a grid. An invalid one stays
+                    // literal, so its errors are read against plain source.
+                    if body.1 > body.0 && doc.table(id).is_ok() {
+                        let open_end = self.line_end(r.0);
+                        self.push(r.0, open_end, Role::FenceMarker);
+                        if content.1 < r.1 {
+                            self.push(content.1, r.1, Role::FenceMarker);
+                        }
+                        self.push(body.0, body.1, Role::Table);
+                        tables.push(body);
+                    } else {
+                        self.push(r.0, r.1, Role::Directive);
+                    }
+                }
+                ExtensionKind::Include { src, .. } => {
+                    directive.push(r);
+                    if outside(r) {
+                        self.push(r.0, r.1, Role::Directive);
+                        let line = &self.source[r.0..r.1];
+                        if let Some(at) = line.find("src=\"") {
+                            let t = r.0 + at + 5;
+                            if self.source.get(t..t + src.len()) == Some(src.as_str())
+                                && self.source.as_bytes().get(t + src.len()) == Some(&b'"')
+                            {
+                                self.push(t, t + src.len(), Role::IncludeTarget);
+                                self.push(r.0, r.1, Role::MediaBlock(1));
+                            }
                         }
                     }
                 }
@@ -601,11 +674,24 @@ impl<'s> Projector<'s, '_> {
                     // Bare extended autolink: no markers.
                     _ => self.push(r.0, r.1, Role::Link),
                 },
-                NodeValue::Image(_) => match self.children_range(node) {
+                NodeValue::Image(link) => match self.children_range(node) {
                     Some(c) => {
                         let ok = self.markers(r, c, |m| m == "![", |m| m.starts_with(']'));
                         let role_range = if ok { c } else { r };
                         self.push(role_range.0, role_range.1, Role::Image);
+                        if ok && let Some(t) = self.image_target((c.1, r.1), &link.url) {
+                            self.push(t.0, t.1, Role::ImageTarget);
+                            if let Some(b) = self.media_block(node)
+                                && outside(b)
+                            {
+                                match media.last_mut() {
+                                    Some(m) if m.0 == b.0 => {
+                                        m.2 = (m.2 + 1).min(MAX_MEDIA_PER_BLOCK)
+                                    }
+                                    _ => media.push((b.0, b.1, 1)),
+                                }
+                            }
+                        }
                     }
                     // Empty alt text: keep the whole source visible.
                     None => self.push(r.0, r.1, Role::Image),
@@ -666,17 +752,23 @@ impl<'s> Projector<'s, '_> {
                         self.push(r.0, r.1, Role::CodeBlock);
                     }
                 }
-                NodeValue::Table(_) => self.push(r.0, r.1, Role::Table),
+                NodeValue::Table(_) => {
+                    self.push(r.0, r.1, Role::Table);
+                    tables.push(r);
+                }
                 NodeValue::ThematicBreak => self.push(r.0, r.1, Role::Rule),
                 _ => {}
             }
         }
-        // A role inside a table or code block would double-style literal
-        // source; tables and code stay literal in this version.
+        for (s, e, n) in media {
+            self.push(s, e, Role::MediaBlock(n));
+        }
+        // A role inside a code block would double-style literal source.
+        // Table cells keep their inline roles; the grid pass counts them.
         let mut literal: Vec<(usize, usize)> = self
             .out
             .iter()
-            .filter(|d| matches!(d.role, Role::Table | Role::CodeBlock))
+            .filter(|d| d.role == Role::CodeBlock)
             .map(|d| (d.span.start, d.span.end))
             .collect();
         literal.sort_unstable();
@@ -685,10 +777,183 @@ impl<'s> Projector<'s, '_> {
             matches!(d.role, Role::Table | Role::CodeBlock | Role::FenceMarker)
                 || !contained(&literal, &literal_reach, (d.span.start, d.span.end))
         });
+        if !tables.is_empty() {
+            let mut hidden: Vec<(usize, usize)> = self
+                .out
+                .iter()
+                .filter(|d| d.role == Role::Syntax)
+                .map(|d| (d.span.start, d.span.end))
+                .collect();
+            hidden.sort_unstable();
+            for t in tables {
+                if should_cancel() {
+                    return Err(PreviewError::Cancelled);
+                }
+                self.grid(t, &hidden);
+                if self.out.len() > limit {
+                    return Err(PreviewError::TooManyDecorations { limit });
+                }
+            }
+        }
         if self.out.len() > limit {
             return Err(PreviewError::TooManyDecorations { limit });
         }
         Ok(())
+    }
+
+    /// The destination bytes of an inline image when they equal the parsed
+    /// URL. `close` is the source after the alt text (`](...)`). A reference
+    /// image, an escaped or entity-coded destination gets `None`, so the
+    /// host never guesses a target.
+    fn image_target(&self, close: (usize, usize), url: &str) -> Option<(usize, usize)> {
+        let text = self.source.get(close.0..close.1)?;
+        let inner = text.strip_prefix("](")?.strip_suffix(')')?;
+        let lead = inner.len() - inner.trim_start_matches([' ', '\t', '\n', '\r']).len();
+        let rest = &inner[lead..];
+        let (off, raw) = if let Some(r) = rest.strip_prefix('<') {
+            (1, &r[..r.find('>')?])
+        } else {
+            let end = rest
+                .find(|c: char| c.is_ascii_whitespace())
+                .unwrap_or(rest.len());
+            (0, &rest[..end])
+        };
+        if raw.is_empty() || raw != url {
+            return None;
+        }
+        let start = close.0 + 2 + lead + off;
+        Some((start, start + raw.len()))
+    }
+
+    /// The whole lines of the paragraph or heading that holds an image, or
+    /// `None` when the image sits in a table cell or another inline context
+    /// a preview cannot follow.
+    fn media_block<'a>(&self, node: &'a AstNode<'a>) -> Option<(usize, usize)> {
+        let mut at = node.parent();
+        while let Some(n) = at {
+            match &n.data.borrow().value {
+                NodeValue::Paragraph | NodeValue::Heading(_) => {
+                    let (s, e) = self.trimmed(self.range(n)?);
+                    return Some((
+                        self.line_start(s),
+                        self.line_end(e.saturating_sub(1).max(s)),
+                    ));
+                }
+                NodeValue::Link(_)
+                | NodeValue::Emph
+                | NodeValue::Strong
+                | NodeValue::Strikethrough => at = n.parent(),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Grid roles for the table rows in `t` (whole lines from the line of
+    /// `t.0`; the first is the header, the second the delimiter row).
+    /// `hidden` holds the sorted byte ranges of hidden syntax.
+    fn grid(&mut self, t: (usize, usize), hidden: &[(usize, usize)]) {
+        let first = self.index.line_of(t.0);
+        let last = self.index.line_of(t.1.saturating_sub(1).max(t.0));
+        // Container prefix (blockquote, list indent) of the first row.
+        let prefix = t.0 - self.line_start(t.0);
+        struct Row {
+            start: usize,
+            end: usize,
+            /// Byte offsets of the closing pipes, in order.
+            closing: Vec<usize>,
+            /// Visible width of the cell before each closing pipe.
+            widths: Vec<usize>,
+        }
+        let mut rows: Vec<Row> = vec![];
+        for line in first..=last {
+            let Some((ls, le)) = self.index.line_range(self.source, line) else {
+                break;
+            };
+            let start = (ls + prefix).min(le);
+            let text = &self.source[start..le];
+            let end = start + text.trim_end_matches([' ', '\t']).len();
+            let bytes = self.source.as_bytes();
+            let mut pipes = vec![];
+            let mut slashes = 0;
+            for (i, &b) in bytes.iter().enumerate().take(end).skip(start) {
+                if b == b'|' && slashes % 2 == 0 {
+                    pipes.push(i);
+                }
+                slashes = if b == b'\\' { slashes + 1 } else { 0 };
+            }
+            let lead = self.source[start..end].trim_start_matches([' ', '\t']);
+            let leading = lead.starts_with('|');
+            for &p in &pipes {
+                self.push(p, p + 1, Role::TablePipe);
+            }
+            let closing: Vec<usize> = pipes.into_iter().skip(usize::from(leading)).collect();
+            let mut widths = vec![];
+            let mut from = start;
+            for &p in &closing {
+                widths.push(self.visible((from, p), hidden));
+                from = p + 1;
+            }
+            rows.push(Row {
+                start,
+                end,
+                closing,
+                widths,
+            });
+        }
+        let columns = rows.iter().map(|r| r.widths.len()).max().unwrap_or(0);
+        let mut max = vec![0usize; columns];
+        for r in &rows {
+            for (k, &w) in r.widths.iter().enumerate() {
+                max[k] = max[k].max(w);
+            }
+        }
+        for (i, r) in rows.iter().enumerate() {
+            match i {
+                0 => self.push(r.start, r.end, Role::TableHeader),
+                1 => {
+                    let row = &self.source[r.start..r.end];
+                    if row.contains('-')
+                        && row
+                            .bytes()
+                            .all(|b| matches!(b, b'|' | b':' | b'-' | b' ' | b'\t'))
+                    {
+                        self.push(r.start, r.end, Role::TableDelimiter);
+                    }
+                }
+                _ => {}
+            }
+            for (k, &p) in r.closing.iter().enumerate() {
+                let pad = max[k] - r.widths[k];
+                if pad == 0 || p == r.start {
+                    continue;
+                }
+                let before = self.source[..p]
+                    .char_indices()
+                    .next_back()
+                    .map_or(p, |(b, _)| b);
+                let pad = u16::try_from(pad).unwrap_or(u16::MAX).min(MAX_TABLE_PAD);
+                self.push(before, p, Role::TablePad(pad));
+            }
+        }
+    }
+
+    /// Characters in `(s, e)` that are not hidden syntax.
+    fn visible(&self, (s, e): (usize, usize), hidden: &[(usize, usize)]) -> usize {
+        let chars = |a: usize, b: usize| self.source[a..b].chars().count();
+        let mut n = chars(s, e);
+        let mut k = hidden.partition_point(|h| h.1 <= s);
+        while let Some(&(a, b)) = hidden.get(k) {
+            if a >= e {
+                break;
+            }
+            let (a, b) = (a.max(s), b.min(e));
+            if b > a {
+                n -= chars(a, b);
+            }
+            k += 1;
+        }
+        n
     }
 }
 
