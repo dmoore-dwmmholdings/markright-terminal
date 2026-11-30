@@ -1,5 +1,9 @@
 # Native collection and editing validation
 
+## Live-preview editor (MRK-68)
+
+The whole-document Source editor hosts the MRK-20 live-preview controller through its `UITextViewDelegate`, with a Source / Live / Reading mode control (Live is the default). Build the core first with `bridge/apple/build-core-xcframework.sh` (all slices), then build with `ARCHS=arm64` for the simulator. Behavior and evidence: [live-preview validation](../../docs/live-preview-validation.md#ios-app-editor-mrk-68).
+
 ## Companion preview (MRK-46)
 
 MRK-46 adds opt-in partial inline preview as a 240-point panel below the whole-document Source field, with retained source-mode rows. Active and unsupported units stay literal; attributed link targets are removed. Evidence and open gates are in `docs/native-companion-preview-validation.md`.
