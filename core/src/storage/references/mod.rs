@@ -24,11 +24,15 @@
 //! that `\` is accepted here as a separator.
 
 mod extract;
+mod include;
 mod index;
 mod rename;
 mod resolve;
 
 pub use extract::{DocumentFacts, FoundReference, ReferenceKind, document_facts};
+pub use include::{
+    Anchor, Composition, CompositionCache, IncludeDiagnostic, IncludeLimits, Inclusion,
+};
 pub use index::{
     BundleOptions, BundlePlan, DocumentReferences, ExternalGrants, GrantError, Reference,
     ReferenceIndex, ReferenceStatus, UnreadableDocument,

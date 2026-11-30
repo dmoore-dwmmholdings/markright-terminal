@@ -49,9 +49,10 @@ pub use identity::{
 };
 pub use journal::{Recoveries, RecoveryEntry};
 pub use references::{
-    BundleOptions, BundlePlan, DocumentFacts, DocumentReferences, ExternalGrants, FoundReference,
-    GrantError, Note, RecoveredRename, Reference, ReferenceEdit, ReferenceIndex, ReferenceKind,
-    ReferenceStatus, RenamePolicy, RenameReport, ResolveError, Resolved, Target,
+    Anchor, BundleOptions, BundlePlan, Composition, CompositionCache, DocumentFacts,
+    DocumentReferences, ExternalGrants, FoundReference, GrantError, IncludeDiagnostic,
+    IncludeLimits, Inclusion, Note, RecoveredRename, Reference, ReferenceEdit, ReferenceIndex,
+    ReferenceKind, ReferenceStatus, RenamePolicy, RenameReport, ResolveError, Resolved, Target,
     UnreadableDocument, UnresolvedReference, document_facts, relative_path, resolve_target,
 };
 pub use session::{ConflictKind, DocumentSession, ExternalChange, Resolution, SessionStatus};

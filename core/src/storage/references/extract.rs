@@ -156,7 +156,7 @@ fn overlaps(ranges: &[(usize, usize)], (s, e): (usize, usize)) -> bool {
     ranges.iter().any(|&(a, b)| s < b && a < e)
 }
 
-fn plain_text<'a>(node: &'a AstNode<'a>, out: &mut String) {
+pub(super) fn plain_text<'a>(node: &'a AstNode<'a>, out: &mut String) {
     for child in node.children() {
         match &child.data.borrow().value {
             NodeValue::Text(t) => out.push_str(t),
