@@ -1,4 +1,6 @@
 import AppKit
+import MarkrightCore
+import MarkrightLivePreview
 import SwiftUI
 
 /// A plain source field. Attaching a newly created editor requests focus once;
@@ -224,9 +226,30 @@ struct MacSourceEditor: NSViewRepresentable {
     let selection: NSRange
     let isEditable: Bool
     var accessibilityLabel: String = "Document source"
+    /// Display mode (MRK-R8). Source shows plain monospaced source; live hides
+    /// syntax outside the active unit; reading previews everything and is
+    /// read-only. Every mode changes attributes only, never the source text.
+    var mode: PreviewMode = .source
+    var kind: DocumentKind = .markright
     let onChange: @MainActor (String, Bool, NSRange) -> Void
 
+    /// Reading mode is a read-only view of the same source.
+    var allowsEditing: Bool { isEditable && mode != .reading }
+
     func makeCoordinator() -> Coordinator { Coordinator(onChange: onChange) }
+
+    /// Document kind from the filename: `.md` is CommonMark/GFM, anything else Markright.
+    static func kind(forFileName name: String) -> DocumentKind {
+        (name as NSString).pathExtension.lowercased() == "md" ? .markdown : .markright
+    }
+
+    /// Source mode keeps the monospaced source face; live and reading use the
+    /// proportional preview face with monospaced code.
+    static func styler(for mode: PreviewMode) -> LivePreviewStyler {
+        var theme = LivePreviewTheme(size: NSFont.systemFontSize)
+        if mode == .source { theme.font = theme.codeFont }
+        return LivePreviewStyler(theme: theme)
+    }
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -256,13 +279,14 @@ struct MacSourceEditor: NSViewRepresentable {
         text.textContainerInset = NSSize(width: 16, height: 16)
         text.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         text.setAccessibilityLabel(accessibilityLabel)
-        Self.apply(text, value: value, selection: selection, isEditable: isEditable)
+        Self.apply(text, value: value, selection: selection, isEditable: allowsEditing)
         Self.restoreSelection(selection, in: text)
         text.delegate = context.coordinator
         text.onTextStateChanged = { [weak text, weak coordinator = context.coordinator] in
             if let text { coordinator?.report(text) }
         }
         scroll.documentView = text
+        context.coordinator.attachPreview(to: text, mode: mode, kind: kind)
         return scroll
     }
 
@@ -271,13 +295,15 @@ struct MacSourceEditor: NSViewRepresentable {
         guard let text = scroll.documentView as? NSTextView else { return }
         text.setAccessibilityLabel(accessibilityLabel)
         context.coordinator.isApplying = true
-        Self.apply(text, value: value, selection: selection, isEditable: isEditable)
+        let replaced = Self.apply(text, value: value, selection: selection, isEditable: allowsEditing)
+        context.coordinator.updatePreview(mode: mode, kind: kind, textReplaced: replaced)
         context.coordinator.isApplying = false
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
         guard let text = scroll.documentView as? NSTextView else { return }
         coordinator.finishComposition(text)
+        coordinator.preview = nil
         (text as? MacSourceTextView)?.onTextStateChanged = nil
         text.delegate = nil
     }
@@ -287,21 +313,43 @@ struct MacSourceEditor: NSViewRepresentable {
         text.setSelectedRange(range)
     }
 
-    static func apply(_ text: NSTextView, value: String, selection: NSRange, isEditable: Bool) {
+    /// Returns true when the view's source was replaced.
+    @discardableResult
+    static func apply(_ text: NSTextView, value: String, selection: NSRange, isEditable: Bool) -> Bool {
         // Even a canonically equivalent String can contain different source
         // bytes. Never replace marked text or reset a live equal-byte caret.
-        guard !text.hasMarkedText() else { return }
-        text.isEditable = isEditable
-        guard !SourceSelection.sameText(text.string, value) else { return }
+        guard !text.hasMarkedText() else { return false }
+        if text.isEditable != isEditable { text.isEditable = isEditable }
+        guard !SourceSelection.sameText(text.string, value) else { return false }
         text.string = value
         restoreSelection(selection, in: text)
+        return true
     }
 
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var onChange: @MainActor (String, Bool, NSRange) -> Void
         var isApplying = false
+        /// Restyles the view after each text or selection change (MRK-R8).
+        var preview: LivePreviewTextController?
 
         init(onChange: @escaping @MainActor (String, Bool, NSRange) -> Void) { self.onChange = onChange }
+
+        func attachPreview(to text: NSTextView, mode: PreviewMode, kind: DocumentKind) {
+            preview = LivePreviewTextController(textView: text, kind: kind, mode: mode, styler: MacSourceEditor.styler(for: mode))
+        }
+
+        /// A programmatic `string` replacement posts no change notification,
+        /// so restyle here; a mode or kind change restyles once.
+        func updatePreview(mode: PreviewMode, kind: DocumentKind, textReplaced: Bool) {
+            guard let preview else { return }
+            if preview.mode != mode || preview.kind != kind {
+                preview.kind = kind
+                preview.styler = MacSourceEditor.styler(for: mode)
+                preview.mode = mode
+            } else if textReplaced {
+                preview.restyle()
+            }
+        }
 
         func textDidChange(_ notification: Notification) {
             if let text = notification.object as? NSTextView { report(text) }

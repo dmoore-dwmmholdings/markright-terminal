@@ -1,5 +1,9 @@
 # macOS native collections and system-WKWebView research
 
+## Live-preview editor (MRK-67)
+
+The native workspace editor hosts the MRK-20 live-preview controller with a Source / Live / Reading mode control. Build the core first with `bridge/apple/build-core-xcframework.sh --host-only`; the Xcode project and the native check runner both link it. Behavior and evidence: [live-preview validation](../../docs/live-preview-validation.md#mac-app-editor-mrk-67).
+
 ## Companion preview (MRK-46)
 
 MRK-46 adds opt-in partial inline preview beside the source editor and a current-document sidebar marker. Active and unsupported units stay literal; attributed link targets are removed. Evidence and open gates are in `docs/native-companion-preview-validation.md`.

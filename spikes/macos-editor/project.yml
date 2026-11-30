@@ -8,10 +8,19 @@ settings:
     SWIFT_VERSION: '6.0'
     CODE_SIGNING_ALLOWED: NO
     GENERATE_INFOPLIST_FILE: YES
+packages:
+  # MRK-20 Swift bridge. Build bridge/apple/build-core-xcframework.sh first.
+  MarkrightCoreBridge:
+    path: ../../bridge/apple
 targets:
   MarkrightMacEditorSpike:
     type: application
     platform: macOS
+    dependencies:
+      - package: MarkrightCoreBridge
+        product: MarkrightCore
+      - package: MarkrightCoreBridge
+        product: MarkrightLivePreview
     sources:
       - path: Sources
       - path: ../ios-editor/Sources/EditorModel.swift
