@@ -329,6 +329,7 @@ struct NativeSourceEditor: UIViewRepresentable {
         WindowGroup {
             Group {
                 if ProcessInfo.processInfo.arguments.contains("--editor-fixture") { EditorScreen() }
+                else if ProcessInfo.processInfo.arguments.contains("--conflict-demo") { ConflictDemoScreen() }
                 else { CollectionLibrary(store: store) }
             }.preferredColorScheme(ProcessInfo.processInfo.arguments.contains("--dark-mode") ? .dark : nil)
         }

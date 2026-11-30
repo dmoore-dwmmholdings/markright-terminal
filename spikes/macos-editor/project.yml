@@ -41,6 +41,7 @@ targets:
       - path: ../ios-editor/Sources/SourceOutline.swift
       - path: ../ios-editor/Sources/SourcePreviewProjection.swift
       - path: ../ios-editor/Sources/SourcePreviewPanel.swift
+      - path: ../ios-editor/Sources/ConflictResolutionModel.swift
       - path: Resources/Editor
         type: folder
         buildPhase: resources
