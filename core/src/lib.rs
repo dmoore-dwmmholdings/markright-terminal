@@ -19,6 +19,7 @@ mod document;
 mod export;
 mod profile;
 mod source;
+pub mod storage;
 
 pub use diagnostic::{Diagnostic, Severity};
 pub use document::{Document, Extension, ExtensionKind, ParseError, ParseOptions};
