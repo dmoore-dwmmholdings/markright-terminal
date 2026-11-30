@@ -20,12 +20,13 @@
 //!   recoverable transaction, or change nothing and report every reference
 //!   they cannot rewrite (MRK-R2.AC3).
 //!
-//! The rules match the Swift live-preview media scope (MRK-70), except
-//! that `\` is accepted here as a separator.
+//! Live previews resolve images and includes with these same rules
+//! through [`PreviewScope`] (MRK-77); the native editors keep no copy.
 
 mod extract;
 mod include;
 mod index;
+mod preview;
 mod rename;
 mod resolve;
 mod static_export;
@@ -37,6 +38,10 @@ pub use include::{
 pub use index::{
     BundleOptions, BundlePlan, DocumentReferences, ExternalGrants, GrantError, Reference,
     ReferenceIndex, ReferenceStatus, UnreadableDocument,
+};
+pub use preview::{
+    PREVIEW_IMAGE_EXTENSIONS, PreviewComposition, PreviewDiagnostic, PreviewImage, PreviewInclude,
+    PreviewRefusal, PreviewScope,
 };
 pub use rename::{RecoveredRename, ReferenceEdit, RenamePolicy, RenameReport, UnresolvedReference};
 pub use resolve::{Note, ResolveError, Resolved, Target, relative_path, resolve_target};

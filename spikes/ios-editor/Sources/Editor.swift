@@ -7,6 +7,15 @@ import UIKit
     var focusesOnAttachment = true
     var allowsMarkdownInsertion = true
     var allowsSourceNavigation = false
+    /// Called when the width changes, so media views follow it (MRK-77).
+    var onWidthChange: (() -> Void)?
+    private var laidOutWidth: CGFloat = 0
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width != laidOutWidth else { return }
+        laidOutWidth = bounds.width
+        onWidthChange?()
+    }
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil && focusesOnAttachment else { return }
@@ -143,6 +152,9 @@ struct NativeSourceEditor: UIViewRepresentable {
     /// line read-only. Every mode changes attributes only, never the text.
     var mode: PreviewMode? = nil
     var kind: DocumentKind = .markright
+    /// Images and includes shown below their blocks, resolved by the Rust
+    /// core (MRK-77). Nil reserves no space and reads nothing.
+    var mediaScope: LivePreviewMediaScope? = nil
     let onChange: (String, Bool, NSRange) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(onChange: onChange) }
 
@@ -153,11 +165,15 @@ struct NativeSourceEditor: UIViewRepresentable {
 
     /// Source mode keeps a monospaced source face; live and reading use the
     /// proportional preview face with monospaced code. Sized from Dynamic Type.
-    static func styler(for mode: PreviewMode) -> LivePreviewStyler {
+    static func styler(for mode: PreviewMode, showsMedia: Bool = false) -> LivePreviewStyler {
         var theme = LivePreviewTheme(size: UIFont.preferredFont(forTextStyle: .body).pointSize)
         if mode == .source { theme.font = theme.codeFont }
+        if showsMedia { theme.mediaBlockHeight = mediaItemHeight }
         return LivePreviewStyler(theme: theme)
     }
+
+    /// Height reserved for each image or include excerpt (MRK-77).
+    static let mediaItemHeight: CGFloat = 160
 
     var accessibilityLabel: String {
         guard wholeDocument else { return "Source for block \(id)" }
@@ -187,7 +203,7 @@ struct NativeSourceEditor: UIViewRepresentable {
         Self.restoreSelection(selection, in: view)
         view.isEditable = Self.allowsEditing(mode)
         view.delegate = context.coordinator
-        if let mode { context.coordinator.attachPreview(to: view, mode: mode, kind: kind) }
+        if let mode { context.coordinator.attachPreview(to: view, mode: mode, kind: kind, mediaScope: mediaScope) }
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) {
@@ -197,7 +213,9 @@ struct NativeSourceEditor: UIViewRepresentable {
         if view.accessibilityLabel != accessibilityLabel { view.accessibilityLabel = accessibilityLabel }
         if view.markedTextRange == nil, view.isEditable != Self.allowsEditing(mode) { view.isEditable = Self.allowsEditing(mode) }
         let replaced = Self.apply(value, selection: selection, to: view)
-        if let mode { context.coordinator.updatePreview(mode: mode, kind: kind, textReplaced: replaced) }
+        if let mode {
+            context.coordinator.updatePreview(mode: mode, kind: kind, mediaScope: mediaScope, textReplaced: replaced)
+        }
     }
     /// Returns true when the view's source was replaced.
     @discardableResult
@@ -216,6 +234,7 @@ struct NativeSourceEditor: UIViewRepresentable {
     }
     static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
         coordinator.finishComposition(view)
+        coordinator.detachMedia()
         coordinator.preview = nil
         (view as? SourceTextView)?.focusesOnAttachment = false
         view.delegate = nil
@@ -227,21 +246,52 @@ struct NativeSourceEditor: UIViewRepresentable {
         /// delegate drives it; the controller pauses while text is marked.
         var preview: LivePreviewTextController?
         init(onChange: @escaping (String, Bool, NSRange) -> Void) { self.onChange = onChange }
-        func attachPreview(to view: UITextView, mode: PreviewMode, kind: DocumentKind) {
-            preview = LivePreviewTextController(textView: view, kind: kind, mode: mode, styler: NativeSourceEditor.styler(for: mode))
+        /// Places images and include excerpts below their blocks (MRK-77).
+        var media: LivePreviewMediaOverlay?
+        private var mediaScope: LivePreviewMediaScope?
+        func attachPreview(to view: UITextView, mode: PreviewMode, kind: DocumentKind, mediaScope: LivePreviewMediaScope?) {
+            self.mediaScope = mediaScope
+            preview = LivePreviewTextController(
+                textView: view, kind: kind, mode: mode,
+                styler: NativeSourceEditor.styler(for: mode, showsMedia: mediaScope != nil))
+            setMedia(mediaScope, view: view)
         }
         /// A programmatic `text` replacement reaches no delegate method, so
-        /// restyle here; a mode or kind change restyles once.
-        func updatePreview(mode: PreviewMode, kind: DocumentKind, textReplaced: Bool) {
+        /// restyle here; a mode, kind or media change restyles once.
+        func updatePreview(mode: PreviewMode, kind: DocumentKind, mediaScope: LivePreviewMediaScope?, textReplaced: Bool) {
             guard let preview else { return }
-            if preview.mode != mode || preview.kind != kind {
+            let mediaChanged = (mediaScope != nil) != (self.mediaScope != nil)
+            if mediaScope != self.mediaScope {
+                self.mediaScope = mediaScope
+                setMedia(mediaScope, view: preview.textView)
+            }
+            if preview.mode != mode || preview.kind != kind || mediaChanged {
                 preview.kind = kind
-                preview.styler = NativeSourceEditor.styler(for: mode)
+                preview.styler = NativeSourceEditor.styler(for: mode, showsMedia: mediaScope != nil)
                 preview.mode = mode
             } else if textReplaced {
                 preview.restyle()
             }
         }
+        private func setMedia(_ scope: LivePreviewMediaScope?, view: UITextView) {
+            guard let scope else { return detachMedia() }
+            if let media {
+                media.scope = scope
+                return
+            }
+            let overlay = LivePreviewMediaOverlay(textView: view, scope: scope, itemHeight: NativeSourceEditor.mediaItemHeight)
+            media = overlay
+            preview?.onApply = { [weak overlay] in overlay?.update($0) }
+            (view as? SourceTextView)?.onWidthChange = { [weak self] in self?.media?.update(self?.preview?.preview) }
+            overlay.update(preview?.preview)
+        }
+        func detachMedia() {
+            (preview?.textView as? SourceTextView)?.onWidthChange = nil
+            preview?.onApply = nil
+            media?.detach()
+            media = nil
+        }
+
         func finishComposition(_ textView: UITextView) {
             // Native teardown commits visible marked text before the view disappears.
             textView.unmarkText()
@@ -290,10 +340,15 @@ struct EditorScreen: View {
     /// Whole-document editor display mode (MRK-R8). Live is the default.
     @State private var editorMode: PreviewMode = .live
     private let title: String
+    /// Images and includes of a document in a collection (MRK-77); nil
+    /// shows none.
+    private let mediaScope: LivePreviewMediaScope?
     private let onEdit: (() -> Void)?
-    init(model: EditorModel? = nil, title: String = "Markright spike", onEdit: (() -> Void)? = nil) {
+    init(model: EditorModel? = nil, title: String = "Markright spike", mediaScope: LivePreviewMediaScope? = nil,
+         onEdit: (() -> Void)? = nil) {
         _model = State(initialValue: model ?? EditorModel(source: EditorModel.launchSource))
         self.title = title
+        self.mediaScope = mediaScope
         self.onEdit = onEdit
     }
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -366,7 +421,8 @@ struct EditorScreen: View {
                 .disabled(model.composing)
             let generation = model.editingGeneration
             NativeSourceEditor(value: model.documentSource, id: -1, selection: model.documentSelection, wholeDocument: true,
-                               mode: editorMode, kind: NativeSourceEditor.kind(forFileName: title)) { value, composing, selection in
+                               mode: editorMode, kind: NativeSourceEditor.kind(forFileName: title),
+                               mediaScope: mediaScope) { value, composing, selection in
                 model.updateDocumentSource(value, composing: composing, generation: generation, selection: selection)
             }.id(generation).frame(height: 500)
             if showsSourcePreview {

@@ -557,6 +557,8 @@ fn c_header_matches_rust_constants() {
             MRK_STATUS_TOO_MANY_DECORATIONS,
         ),
         ("MRK_STATUS_INTERNAL", MRK_STATUS_INTERNAL),
+        ("MRK_STATUS_NOT_FOUND", MRK_STATUS_NOT_FOUND),
+        ("MRK_STATUS_UNAVAILABLE", MRK_STATUS_UNAVAILABLE),
     ];
     for (name, value) in want {
         let line = format!("#define {name} {value}");

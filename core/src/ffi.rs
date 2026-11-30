@@ -18,6 +18,10 @@
 //! - Version 3 (MRK-70) adds the table grid, image target, include target
 //!   and media block roles, and `mrk_snippet_range`. A host that does not
 //!   know a role code may skip that decoration.
+//! - Version 4 (MRK-77) adds preview scopes (`mrk_scope_*`): images and
+//!   includes resolved and composed by the core's reference rules, with
+//!   include problems as diagnostics. A scope is not used on two threads
+//!   at once; its results are independent of it.
 
 use crate::live_preview::{
     ActiveKind, Decoration, EditHint, LivePreview, Mode, PreviewError, PreviewOptions,
@@ -28,7 +32,7 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Bump on any change to the types or functions below.
-pub const MRK_ABI_VERSION: u32 = 3;
+pub const MRK_ABI_VERSION: u32 = 4;
 
 pub const MRK_STATUS_OK: i32 = 0;
 pub const MRK_STATUS_INVALID_ARGUMENT: i32 = 1;
@@ -39,6 +43,9 @@ pub const MRK_STATUS_TOO_MANY_DECORATIONS: i32 = 5;
 pub const MRK_STATUS_INTERNAL: i32 = 6;
 /// `mrk_snippet_range`: no single valid snippet has that id (ABI 3).
 pub const MRK_STATUS_NOT_FOUND: i32 = 7;
+/// `mrk_scope_open`/`mrk_scope_refresh`: the collection folder could not
+/// be read (ABI 4).
+pub const MRK_STATUS_UNAVAILABLE: i32 = 8;
 
 /// `edit_start` value for "no edit hint".
 pub const MRK_NO_EDIT: u32 = u32::MAX;
@@ -149,6 +156,7 @@ pub extern "C" fn mrk_status_message(status: i32) -> *const u8 {
         MRK_STATUS_TOO_MANY_DECORATIONS => b"Preview is off: the document needs too many preview ranges. The source is unchanged.\0",
         MRK_STATUS_INTERNAL => b"Preview is off because of an internal error. The source is unchanged.\0",
         MRK_STATUS_NOT_FOUND => b"The named snippet was not found in the included document.\0",
+        MRK_STATUS_UNAVAILABLE => b"Images and includes are not shown: the collection folder could not be read.\0",
         _ => b"Unknown status.\0",
     };
     s.as_ptr()
@@ -623,5 +631,505 @@ pub unsafe extern "C" fn mrk_snippet_range(
         }
         Ok(Err(status)) => status,
         Err(_) => MRK_STATUS_INTERNAL,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Version 4 (MRK-77): preview scopes.
+
+use crate::Severity;
+use crate::storage::{PreviewComposition, PreviewImage, PreviewRefusal, PreviewScope};
+
+/// `MRK_MEDIA_*`: why a preview does not show an image or include.
+pub const MRK_MEDIA_NONE: i32 = PreviewRefusal::None as i32;
+pub const MRK_MEDIA_URL: i32 = PreviewRefusal::Url as i32;
+pub const MRK_MEDIA_EXTERNAL: i32 = PreviewRefusal::External as i32;
+pub const MRK_MEDIA_INVALID: i32 = PreviewRefusal::Invalid as i32;
+pub const MRK_MEDIA_MISSING: i32 = PreviewRefusal::Missing as i32;
+pub const MRK_MEDIA_SYMLINK: i32 = PreviewRefusal::Symlink as i32;
+pub const MRK_MEDIA_NOT_A_FILE: i32 = PreviewRefusal::NotAFile as i32;
+pub const MRK_MEDIA_UNSUPPORTED: i32 = PreviewRefusal::Unsupported as i32;
+pub const MRK_MEDIA_TOO_LARGE: i32 = PreviewRefusal::TooLarge as i32;
+pub const MRK_MEDIA_UNREADABLE: i32 = PreviewRefusal::Unreadable as i32;
+pub const MRK_MEDIA_MISSING_FRAGMENT: i32 = PreviewRefusal::MissingFragment as i32;
+pub const MRK_MEDIA_AMBIGUOUS: i32 = PreviewRefusal::Ambiguous as i32;
+pub const MRK_MEDIA_CYCLE: i32 = PreviewRefusal::Cycle as i32;
+pub const MRK_MEDIA_LIMIT: i32 = PreviewRefusal::Limit as i32;
+
+/// `MRK_SEVERITY_*`.
+pub const MRK_SEVERITY_NONE: u32 = 0;
+pub const MRK_SEVERITY_WARNING: u32 = 1;
+pub const MRK_SEVERITY_ERROR: u32 = 2;
+
+/// `mrk_media_part` parts.
+pub const MRK_MEDIA_PART_DATA: u32 = 0;
+pub const MRK_MEDIA_PART_MESSAGE: u32 = 1;
+pub const MRK_MEDIA_PART_FILE: u32 = 2;
+
+/// `mrk_composition_include_part` parts.
+pub const MRK_INCLUDE_PART_EXCERPT: u32 = 0;
+pub const MRK_INCLUDE_PART_MESSAGE: u32 = 1;
+pub const MRK_INCLUDE_PART_PATH: u32 = 2;
+
+/// `mrk_composition_diagnostic_part` parts.
+pub const MRK_DIAGNOSTIC_PART_MESSAGE: u32 = 0;
+pub const MRK_DIAGNOSTIC_PART_CODE: u32 = 1;
+pub const MRK_DIAGNOSTIC_PART_PATH: u32 = 2;
+
+/// One collection's reference index, for previews.
+pub struct MrkScope {
+    inner: PreviewScope,
+}
+
+/// A loaded image or a refusal.
+pub struct MrkMedia {
+    inner: PreviewImage,
+}
+
+/// The includes and include diagnostics of one document.
+pub struct MrkComposition {
+    inner: PreviewComposition,
+    includes: Vec<MrkIncludeItem>,
+    diagnostics: Vec<MrkIncludeDiagnostic>,
+}
+
+/// One top-level `::include` directive in UTF-16 units of the previewed
+/// text. `refusal` is `MRK_MEDIA_NONE` when it is shown; `severity` is the
+/// worst problem of the include or anything it includes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MrkIncludeItem {
+    pub start: u32,
+    pub end: u32,
+    pub refusal: i32,
+    pub severity: u32,
+}
+
+/// One include problem in UTF-16 units of the previewed text. `nested` is
+/// 1 when the problem is in an included document; the range is then the
+/// top-level directive that leads to it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MrkIncludeDiagnostic {
+    pub start: u32,
+    pub end: u32,
+    pub severity: u32,
+    pub nested: u32,
+}
+
+fn guarded<F: FnOnce() -> Result<(), i32>>(f: F) -> i32 {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Ok(())) => MRK_STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => MRK_STATUS_INTERNAL,
+    }
+}
+
+/// # Safety
+/// `ptr` must point to `len` readable bytes, or `len` must be 0.
+unsafe fn utf8<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> {
+    if len == 0 {
+        return Ok("");
+    }
+    if ptr.is_null() {
+        return Err(MRK_STATUS_INVALID_ARGUMENT);
+    }
+    // SAFETY: caller contract.
+    let b = unsafe { std::slice::from_raw_parts(ptr, len) };
+    std::str::from_utf8(b).map_err(|_| MRK_STATUS_INVALID_ARGUMENT)
+}
+
+/// # Safety
+/// `data` and `len` must be writable.
+unsafe fn give(data: *mut *const u8, len: *mut usize, s: Option<&[u8]>) -> bool {
+    let (p, n) = match s {
+        Some(s) => (s.as_ptr(), s.len()),
+        None => (std::ptr::null(), 0),
+    };
+    // SAFETY: caller contract.
+    unsafe {
+        *data = p;
+        *len = n;
+    }
+    s.is_some()
+}
+
+fn severity(s: Option<Severity>) -> u32 {
+    match s {
+        None => MRK_SEVERITY_NONE,
+        Some(Severity::Warning) => MRK_SEVERITY_WARNING,
+        Some(Severity::Error) => MRK_SEVERITY_ERROR,
+    }
+}
+
+/// Open and index the collection folder at `root` (a UTF-8 path). Free the
+/// scope with `mrk_scope_free`. `MRK_STATUS_UNAVAILABLE` when the folder
+/// cannot be read; `*out` is then null.
+///
+/// # Safety
+/// `root` must point to `len` readable bytes and `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_scope_open(
+    root: *const u8,
+    len: usize,
+    out: *mut *mut MrkScope,
+) -> i32 {
+    if out.is_null() {
+        return MRK_STATUS_INVALID_ARGUMENT;
+    }
+    // SAFETY: checked above.
+    unsafe { *out = std::ptr::null_mut() };
+    guarded(|| {
+        // SAFETY: caller contract.
+        let root = unsafe { utf8(root, len) }?;
+        if root.is_empty() {
+            return Err(MRK_STATUS_INVALID_ARGUMENT);
+        }
+        let inner =
+            PreviewScope::open(std::path::Path::new(root)).map_err(|_| MRK_STATUS_UNAVAILABLE)?;
+        // SAFETY: checked above.
+        unsafe { *out = Box::into_raw(Box::new(MrkScope { inner })) };
+        Ok(())
+    })
+}
+
+/// Free a scope. Null is ignored. Results it returned stay valid.
+///
+/// # Safety
+/// `scope` must be null or a scope from `mrk_scope_open` not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_scope_free(scope: *mut MrkScope) {
+    if !scope.is_null() {
+        // SAFETY: caller contract; the pointer came from Box::into_raw.
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(scope) })));
+    }
+}
+
+/// Rescan the folder after the collection-relative path `changed` was
+/// saved, created, deleted or renamed (`len` 0: after any change), and
+/// drop the cached compositions that depend on it. On
+/// `MRK_STATUS_UNAVAILABLE` the scope keeps its previous index.
+///
+/// # Safety
+/// `scope` must be a live scope not used on another thread; `changed` must
+/// point to `len` readable bytes, or `len` must be 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_scope_refresh(
+    scope: *mut MrkScope,
+    changed: *const u8,
+    len: usize,
+) -> i32 {
+    guarded(|| {
+        // SAFETY: caller contract.
+        let s = unsafe { scope.as_mut() }.ok_or(MRK_STATUS_INVALID_ARGUMENT)?;
+        // SAFETY: caller contract.
+        let changed = unsafe { utf8(changed, len) }?;
+        let changed = (!changed.is_empty()).then_some(changed);
+        s.inner.refresh(changed).map_err(|_| MRK_STATUS_UNAVAILABLE)
+    })
+}
+
+/// A preview of `document` shows something from `changed` (both
+/// collection-relative): the same document, or one it includes directly or
+/// through other includes. False on any invalid argument.
+///
+/// # Safety
+/// `scope` must be null or a live scope not used on another thread; each
+/// string must point to its length in readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_scope_affects(
+    scope: *const MrkScope,
+    document: *const u8,
+    document_len: usize,
+    changed: *const u8,
+    changed_len: usize,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: caller contract.
+        let s = unsafe { scope.as_ref() }?;
+        // SAFETY: caller contract.
+        let d = unsafe { utf8(document, document_len) }.ok()?;
+        // SAFETY: caller contract.
+        let c = unsafe { utf8(changed, changed_len) }.ok()?;
+        Some(s.inner.affects(d, c))
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// The image `target` as written in `document` (collection-relative), read
+/// only when it is an image file inside the collection of at most
+/// `max_bytes`. A refusal is a result, not an error: `*out` is set and
+/// `mrk_media_refusal` says why.
+///
+/// # Safety
+/// `scope` must be a live scope not used on another thread; each string
+/// must point to its length in readable bytes; `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_scope_image(
+    scope: *const MrkScope,
+    document: *const u8,
+    document_len: usize,
+    target: *const u8,
+    target_len: usize,
+    max_bytes: u64,
+    out: *mut *mut MrkMedia,
+) -> i32 {
+    if out.is_null() {
+        return MRK_STATUS_INVALID_ARGUMENT;
+    }
+    // SAFETY: checked above.
+    unsafe { *out = std::ptr::null_mut() };
+    guarded(|| {
+        // SAFETY: caller contract.
+        let s = unsafe { scope.as_ref() }.ok_or(MRK_STATUS_INVALID_ARGUMENT)?;
+        // SAFETY: caller contract.
+        let d = unsafe { utf8(document, document_len) }?;
+        // SAFETY: caller contract.
+        let t = unsafe { utf8(target, target_len) }?;
+        let inner = s.inner.image(d, t, max_bytes);
+        // SAFETY: checked above.
+        unsafe { *out = Box::into_raw(Box::new(MrkMedia { inner })) };
+        Ok(())
+    })
+}
+
+/// `MRK_MEDIA_*`. `MRK_MEDIA_INVALID` for null.
+///
+/// # Safety
+/// `media` must be null or live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_media_refusal(media: *const MrkMedia) -> i32 {
+    // SAFETY: caller contract.
+    unsafe { media.as_ref() }.map_or(MRK_MEDIA_INVALID, |m| m.inner.refusal as i32)
+}
+
+/// A part (`MRK_MEDIA_PART_*`) as bytes owned by `media`: the file data, a
+/// UTF-8 message (the refusal reason, or a portability warning for a shown
+/// image; may be empty) or the UTF-8 collection path of the file. False
+/// (and null, 0) for an unknown part or a path that was not found.
+///
+/// # Safety
+/// `media` must be null or live; `data` and `len` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_media_part(
+    media: *const MrkMedia,
+    part: u32,
+    data: *mut *const u8,
+    len: *mut usize,
+) -> bool {
+    if data.is_null() || len.is_null() {
+        return false;
+    }
+    // SAFETY: caller contract.
+    let m = unsafe { media.as_ref() };
+    let s = m.and_then(|m| match part {
+        MRK_MEDIA_PART_DATA => Some(m.inner.data.as_slice()),
+        MRK_MEDIA_PART_MESSAGE => Some(m.inner.message.as_bytes()),
+        MRK_MEDIA_PART_FILE => m.inner.file.as_deref().map(str::as_bytes),
+        _ => None,
+    });
+    // SAFETY: checked above.
+    unsafe { give(data, len, s) }
+}
+
+/// Free media. Null is ignored.
+///
+/// # Safety
+/// `media` must be null or media not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_media_free(media: *mut MrkMedia) {
+    if !media.is_null() {
+        // SAFETY: caller contract; the pointer came from Box::into_raw.
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(media) })));
+    }
+}
+
+/// Compose `document` (collection-relative) from `text` (the editor's text,
+/// which may be unsaved) with the core's include rules: one item per
+/// top-level include with an excerpt of at most `excerpt_lines` lines, and
+/// every include problem (missing, cycle, limits, ...) as a diagnostic.
+/// Compositions are cached in the scope until a dependency changes.
+///
+/// # Safety
+/// `scope` must be a live scope not used on another thread; each string
+/// must point to its length in readable bytes; `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_scope_compose(
+    scope: *mut MrkScope,
+    document: *const u8,
+    document_len: usize,
+    text: *const u8,
+    text_len: usize,
+    excerpt_lines: u32,
+    out: *mut *mut MrkComposition,
+) -> i32 {
+    if out.is_null() {
+        return MRK_STATUS_INVALID_ARGUMENT;
+    }
+    // SAFETY: checked above.
+    unsafe { *out = std::ptr::null_mut() };
+    guarded(|| {
+        // SAFETY: caller contract.
+        let s = unsafe { scope.as_mut() }.ok_or(MRK_STATUS_INVALID_ARGUMENT)?;
+        // SAFETY: caller contract.
+        let d = unsafe { utf8(document, document_len) }?;
+        // SAFETY: caller contract.
+        let t = unsafe { utf8(text, text_len) }?;
+        if d.is_empty() {
+            return Err(MRK_STATUS_INVALID_ARGUMENT);
+        }
+        let inner = s.inner.compose(d, t, excerpt_lines as usize);
+        let includes = inner
+            .includes
+            .iter()
+            .map(|i| {
+                Ok(MrkIncludeItem {
+                    start: to32(i.utf16_range.0)?,
+                    end: to32(i.utf16_range.1)?,
+                    refusal: i.refusal as i32,
+                    severity: severity(i.severity),
+                })
+            })
+            .collect::<Result<_, i32>>()?;
+        let diagnostics = inner
+            .diagnostics
+            .iter()
+            .map(|d| {
+                Ok(MrkIncludeDiagnostic {
+                    start: to32(d.utf16_range.0)?,
+                    end: to32(d.utf16_range.1)?,
+                    severity: severity(Some(d.severity)),
+                    nested: u32::from(d.nested),
+                })
+            })
+            .collect::<Result<_, i32>>()?;
+        let c = MrkComposition {
+            inner,
+            includes,
+            diagnostics,
+        };
+        // SAFETY: checked above.
+        unsafe { *out = Box::into_raw(Box::new(c)) };
+        Ok(())
+    })
+}
+
+/// Number of include items. 0 for null.
+///
+/// # Safety
+/// `c` must be null or live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_composition_include_count(c: *const MrkComposition) -> usize {
+    // SAFETY: caller contract.
+    unsafe { c.as_ref() }.map_or(0, |c| c.includes.len())
+}
+
+/// Include item `i`, in order of position. All zero when out of range.
+///
+/// # Safety
+/// `c` must be null or live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_composition_include(
+    c: *const MrkComposition,
+    i: usize,
+) -> MrkIncludeItem {
+    // SAFETY: caller contract.
+    unsafe { c.as_ref() }
+        .and_then(|c| c.includes.get(i).copied())
+        .unwrap_or_default()
+}
+
+/// A UTF-8 part (`MRK_INCLUDE_PART_*`) of include item `i`, owned by `c`.
+/// False (and null, 0) when out of range.
+///
+/// # Safety
+/// `c` must be null or live; `data` and `len` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_composition_include_part(
+    c: *const MrkComposition,
+    i: usize,
+    part: u32,
+    data: *mut *const u8,
+    len: *mut usize,
+) -> bool {
+    if data.is_null() || len.is_null() {
+        return false;
+    }
+    // SAFETY: caller contract.
+    let item = unsafe { c.as_ref() }.and_then(|c| c.inner.includes.get(i));
+    let s = item.and_then(|x| match part {
+        MRK_INCLUDE_PART_EXCERPT => Some(x.excerpt.as_bytes()),
+        MRK_INCLUDE_PART_MESSAGE => Some(x.message.as_bytes()),
+        MRK_INCLUDE_PART_PATH => Some(x.path.as_bytes()),
+        _ => None,
+    });
+    // SAFETY: checked above.
+    unsafe { give(data, len, s) }
+}
+
+/// Number of include diagnostics. 0 for null.
+///
+/// # Safety
+/// `c` must be null or live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_composition_diagnostic_count(c: *const MrkComposition) -> usize {
+    // SAFETY: caller contract.
+    unsafe { c.as_ref() }.map_or(0, |c| c.diagnostics.len())
+}
+
+/// Include diagnostic `i`. All zero when out of range.
+///
+/// # Safety
+/// `c` must be null or live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_composition_diagnostic(
+    c: *const MrkComposition,
+    i: usize,
+) -> MrkIncludeDiagnostic {
+    // SAFETY: caller contract.
+    unsafe { c.as_ref() }
+        .and_then(|c| c.diagnostics.get(i).copied())
+        .unwrap_or_default()
+}
+
+/// A UTF-8 part (`MRK_DIAGNOSTIC_PART_*`) of diagnostic `i`, owned by `c`.
+/// False (and null, 0) when out of range.
+///
+/// # Safety
+/// `c` must be null or live; `data` and `len` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_composition_diagnostic_part(
+    c: *const MrkComposition,
+    i: usize,
+    part: u32,
+    data: *mut *const u8,
+    len: *mut usize,
+) -> bool {
+    if data.is_null() || len.is_null() {
+        return false;
+    }
+    // SAFETY: caller contract.
+    let d = unsafe { c.as_ref() }.and_then(|c| c.inner.diagnostics.get(i));
+    let s = d.and_then(|x| match part {
+        MRK_DIAGNOSTIC_PART_MESSAGE => Some(x.message.as_bytes()),
+        MRK_DIAGNOSTIC_PART_CODE => Some(x.code.as_bytes()),
+        MRK_DIAGNOSTIC_PART_PATH => Some(x.path.as_bytes()),
+        _ => None,
+    });
+    // SAFETY: checked above.
+    unsafe { give(data, len, s) }
+}
+
+/// Free a composition. Null is ignored.
+///
+/// # Safety
+/// `c` must be null or a composition not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_composition_free(c: *mut MrkComposition) {
+    if !c.is_null() {
+        // SAFETY: caller contract; the pointer came from Box::into_raw.
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(c) })));
     }
 }

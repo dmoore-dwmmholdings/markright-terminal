@@ -254,7 +254,8 @@ fn abi3_role_codes() {
     assert!(codes.contains(&(18, 2)), "{codes:?}");
     assert!(codes.contains(&(21, 1)));
     unsafe { mrk_preview_free(out) };
-    assert_eq!(mrk_abi_version(), 3);
+    // ABI 3 or any later, additive version.
+    assert!(mrk_abi_version() >= 3);
 }
 
 #[test]
@@ -287,7 +288,6 @@ fn snippet_range_abi() {
 fn c_header_declares_abi3() {
     let header = include_str!("../../bridge/apple/include/markright_core.h");
     for line in [
-        "#define MRK_ABI_VERSION 3",
         "#define MRK_STATUS_NOT_FOUND 7",
         "#define MRK_ROLE_TABLE_PIPE 15",
         "#define MRK_ROLE_TABLE_HEADER 16",

@@ -327,7 +327,9 @@ private struct LiveFixture {
     guard let items = coordinator.media?.items else { throw LiveCheckFailure("No media overlay") }
     try liveRequire(items[0].target == "p.png" && items[0].content == .image(NSSize(width: 4, height: 3)),
                     "Collection image not shown: \(items[0])")
-    try liveRequire(items[1].content == .refused(.remote), "Web image not refused: \(items[1])")
+    guard case .refused(let web) = items[1].content, web.reason == .url else {
+        throw LiveCheckFailure("Web image not refused: \(items[1])")
+    }
     try liveRequire(items[0].frame.minY < items[1].frame.minY && items[0].frame.height > 0, "Media frames out of order")
     try liveRequire(SourceSelection.sameText(text.string, original), "Media display changed the source")
     let disk = try Data(contentsOf: fixture.document("Media.md"))

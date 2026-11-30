@@ -29,6 +29,9 @@ import SwiftUI
     /// The store's physical root, for reading images and includes inside
     /// the open document's collection (MRK-70). Nil shows no media.
     @ObservationIgnored private(set) var mediaRoot: URL?
+    /// One core reference index per collection (MRK-77), shared by its
+    /// documents' previews.
+    @ObservationIgnored private var mediaLibraries: [String: LivePreviewMediaLibrary] = [:]
 
     init(store: CollectionStore, mediaRoot: URL? = nil) {
         self.store = store
@@ -36,10 +39,23 @@ import SwiftUI
     }
 
     /// The media scope of `document`: its collection folder, never outside.
+    /// The Rust core resolves its images and includes (MRK-77).
     func mediaScope(for document: StoredDocument) -> LivePreviewMediaScope? {
+        mediaLibrary(for: document.collection)?.scope(for: document.name)
+    }
+
+    func mediaLibrary(for collection: String) -> LivePreviewMediaLibrary? {
         guard let mediaRoot else { return nil }
-        let folder = mediaRoot.appendingPathComponent(document.collection, isDirectory: true)
-        return LivePreviewMediaScope(collection: folder, document: document.name)
+        if let library = mediaLibraries[collection] { return library }
+        let library = LivePreviewMediaLibrary(
+            collection: mediaRoot.appendingPathComponent(collection, isDirectory: true))
+        mediaLibraries[collection] = library
+        return library
+    }
+
+    /// A document was saved or created: previews that include it reload.
+    func mediaChanged(_ document: StoredDocument) {
+        mediaLibraries[document.collection]?.changed(document.name)
     }
 
     var status: String { session?.status ?? (isBusy ? "Working…" : "Choose a document or create a collection.") }
@@ -260,9 +276,13 @@ import SwiftUI
         let recovery = DocumentRecovery(checkpoint: { document, source in
             try await store.checkpoint(document, source: source, sessionID: recoveryID)
         }, complete: { draft in try await store.completeCheckpoint(draft) })
-        let next = DocumentSession(document: document, recovery: recovery) { document, source in
-            try await store.save(document, source: source)
+        let next = DocumentSession(document: document, recovery: recovery) { [weak self] document, source in
+            let saved = try await store.save(document, source: source)
+            await self?.mediaChanged(saved)
+            return saved
         }
+        // Files may have changed outside the app since the index was built.
+        if let library = mediaLibraries[document.collection] { library.changed() }
         next.model.showSource()
         if selectedCollection != document.collection {
             documents = []

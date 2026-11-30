@@ -19,6 +19,7 @@ import XCTest
     }
 
     private func editor(_ source: String, mode: PreviewMode = .live, kind: DocumentKind = .markdown,
+                        mediaScope: LivePreviewMediaScope? = nil,
                         onChange: @escaping (String, Bool, NSRange) -> Void = { _, _, _ in })
         -> (SourceTextView, NativeSourceEditor.Coordinator) {
         let view = SourceTextView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
@@ -29,8 +30,53 @@ import XCTest
         view.selectedRange = NSRange(location: (source as NSString).length, length: 0)
         let coordinator = NativeSourceEditor.Coordinator(onChange: onChange)
         view.delegate = coordinator
-        coordinator.attachPreview(to: view, mode: mode, kind: kind)
+        coordinator.attachPreview(to: view, mode: mode, kind: kind, mediaScope: mediaScope)
         return (view, coordinator)
+    }
+
+    /// MRK-77: the UITextView preview shows images and include excerpts
+    /// from the Rust core, include problems beside the include, and reloads
+    /// when an included file is saved. The collection is synthetic.
+    func testMediaComesFromTheCoreAndRefreshesAfterAnIncludedSave() throws {
+        let root = try NativeTestDirectory.parent().appendingPathComponent("mrk77-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("parts"), withIntermediateDirectories: true)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 3), format: format).pngData { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 3))
+        }
+        try png.write(to: root.appendingPathComponent("p.png"))
+        try Data("Part one.\n".utf8).write(to: root.appendingPathComponent("parts/one.mrk"))
+        try Data("Outer.\n\n::include{src=\"gone.mrk\"}\n".utf8).write(to: root.appendingPathComponent("parts/outer.mrk"))
+        let source = "markright 0.1\n\n![a](p.png)\n\n::include{src=\"parts/one.mrk\"}\n\n"
+            + "::include{src=\"parts/outer.mrk\"}\n\n::include{src=\"parts/none.mrk\"}\n\nend"
+        try Data(source.utf8).write(to: root.appendingPathComponent("doc.mrk"))
+        let library = LivePreviewMediaLibrary(collection: root)
+        let (view, coordinator) = editor(source, kind: .markright, mediaScope: library.scope(for: "doc.mrk"))
+        coordinator.textViewDidChangeSelection(view)
+        guard let media = coordinator.media else { return XCTFail("No media overlay") }
+        XCTAssertEqual(media.items.map(\.target), ["p.png", "parts/one.mrk", "parts/outer.mrk", "parts/none.mrk"])
+        guard media.items.count == 4 else { return }
+        XCTAssertEqual(media.items[0].content, .image(CGSize(width: 4, height: 3)))
+        XCTAssertEqual(media.items[1].content, .include("Part one.", problem: nil))
+        guard case .include(_, let problem?) = media.items[2].content else { return XCTFail("\(media.items[2])") }
+        XCTAssertEqual(problem.severity, .error)
+        guard case .refused(let missing) = media.items[3].content else { return XCTFail("\(media.items[3])") }
+        XCTAssertEqual(missing.reason, .missing)
+        XCTAssertEqual(view.text, source)
+
+        try Data("Part one, edited.\n".utf8).write(to: root.appendingPathComponent("parts/one.mrk"))
+        library.changed("parts/one.mrk")
+        let deadline = Date().addingTimeInterval(2)
+        while media.items[1].content != .include("Part one, edited.", problem: nil), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(media.items[1].content, .include("Part one, edited.", problem: nil))
+        XCTAssertEqual(view.text, source)
+        coordinator.detachMedia()
+        XCTAssertNil(coordinator.media)
     }
 
     func testKindComesFromTheFileNameAndSourceModeIsMonospaced() {
@@ -85,13 +131,13 @@ import XCTest
         }
         let revision = model.sourceRevision
         let caret = view.selectedRange
-        coordinator.updatePreview(mode: .reading, kind: .markdown, textReplaced: false)
+        coordinator.updatePreview(mode: .reading, kind: .markdown, mediaScope: nil, textReplaced: false)
         XCTAssertEqual(visible(view), "a\nb\n")
-        coordinator.updatePreview(mode: .source, kind: .markdown, textReplaced: false)
+        coordinator.updatePreview(mode: .source, kind: .markdown, mediaScope: nil, textReplaced: false)
         XCTAssertEqual(visible(view), source)
         let font = try XCTUnwrap(view.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
         XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace))
-        coordinator.updatePreview(mode: .live, kind: .markdown, textReplaced: false)
+        coordinator.updatePreview(mode: .live, kind: .markdown, mediaScope: nil, textReplaced: false)
         XCTAssertEqual(visible(view), "a\nb\n", "The caret is on the empty last line")
         coordinator.textViewDidChangeSelection(view)
         XCTAssertEqual(Array(view.text.utf8), Array(source.utf8))
@@ -105,7 +151,7 @@ import XCTest
     func testProgrammaticReplacementRestyles() {
         let (view, coordinator) = editor("")
         XCTAssertTrue(NativeSourceEditor.apply("*x*\n*y*", selection: NSRange(location: 0, length: 0), to: view))
-        coordinator.updatePreview(mode: .live, kind: .markdown, textReplaced: true)
+        coordinator.updatePreview(mode: .live, kind: .markdown, mediaScope: nil, textReplaced: true)
         XCTAssertEqual(visible(view), "*x*\ny")
         XCTAssertFalse(NativeSourceEditor.apply("*x*\n*y*", selection: NSRange(location: 0, length: 0), to: view))
         XCTAssertTrue(view.delegate === coordinator)

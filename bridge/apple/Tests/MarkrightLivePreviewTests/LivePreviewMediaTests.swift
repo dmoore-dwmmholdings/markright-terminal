@@ -4,16 +4,17 @@ import MarkrightCore
 @testable import MarkrightLivePreview
 import XCTest
 
-/// MRK-70 (MRK-R8): table grids, images and includes in a real, offscreen
-/// NSTextView. The text is never changed, nothing is fetched from the
-/// network, and nothing outside the collection is read.
+/// MRK-70, MRK-77 (MRK-R8): table grids, images and includes in a real,
+/// offscreen NSTextView. The text is never changed, nothing is fetched from
+/// the network, and nothing outside the collection is read. Images and
+/// includes are resolved by the Rust core's reference rules and composer.
 @MainActor
 final class LivePreviewMediaTests: XCTestCase {
     private var root: URL!
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mrk70-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("mrk77-\(UUID().uuidString)", isDirectory: true)
         let fm = FileManager.default
         for dir in ["notes/img", "parts", "d.png", ".hidden", "real"] {
             try fm.createDirectory(at: root.appendingPathComponent(dir), withIntermediateDirectories: true)
@@ -47,58 +48,86 @@ final class LivePreviewMediaTests: XCTestCase {
         return rep.representation(using: .png, properties: [:])!
     }
 
-    private var scope: LivePreviewMediaScope { LivePreviewMediaScope(collection: root, document: "notes/doc.mrk")! }
+    private var library: LivePreviewMediaLibrary!
 
-    // MARK: Scope
+    private var scope: LivePreviewMediaScope {
+        if library == nil { library = LivePreviewMediaLibrary(collection: root) }
+        return library.scope(for: "notes/doc.mrk")
+    }
 
-    func testScopeRefusesNetworkOutsideHiddenAndLinks() {
+    // MARK: Scope (the core decides; these check the wiring)
+
+    func testScopeUsesTheCoreReferenceRules() {
         var s = scope
         s.maxImageBytes = 32
-        let cases: [(String, LivePreviewMediaScope.Refusal)] = [
-            ("http://example.com/a.png", .remote),
-            ("https://example.com/a.png", .remote),
-            ("file:///etc/hosts.png", .remote),
-            ("data:image/png;base64,AAAA", .remote),
-            ("//example.com/a.png", .remote),
-            ("/etc/a.png", .absolute),
-            ("~/a.png", .absolute),
-            ("../../outside.png", .outsideCollection),
-            ("%2E%2E/%2E%2E/outside.png", .outsideCollection),
-            ("img/../../../x.png", .outsideCollection),
-            ("../.hidden/h.png", .hidden),
+        XCTAssertNil(library.unavailable)
+        let cases: [(String, MediaRefusal)] = [
+            ("http://example.com/a.png", .url),
+            ("https://example.com/a.png", .url),
+            ("/etc/a.png", .external),
+            ("~/a.png", .external),
+            ("../../outside.png", .invalid),
+            ("../.hidden/h.png", .invalid),
             ("link.png", .symbolicLink),
             ("linkdir/r.png", .symbolicLink),
             ("a.txt", .unsupported),
-            ("img/p.png?x=1", .unsupported),
-            ("img\\p.png", .unsupported),
-            ("missing.png", .notFound),
-            ("../d.png", .notRegularFile),
+            ("missing.png", .missing),
+            ("../d.png", .notAFile),
             ("big.png", .tooLarge),
         ]
         for (target, want) in cases {
-            XCTAssertEqual(s.image(target).failure, want, target)
+            let why = s.image(target).failure
+            XCTAssertEqual(why?.reason, want, target)
+            XCTAssertFalse(why?.message.isEmpty ?? true, target)
         }
-        XCTAssertNil(LivePreviewMediaScope(collection: root, document: "../doc.mrk"))
     }
 
     func testScopeReadsImagesInsideTheCollection() throws {
         let data = try scope.image("img/p.png").get()
         XCTAssertEqual(NSImage(data: data)?.size, NSSize(width: 40, height: 20))
         XCTAssertNoThrow(try scope.image("../top.png").get())
-        XCTAssertNoThrow(try scope.image("./img/../img/p.png").get())
         XCTAssertNoThrow(try scope.image("../real/r.png").get())
     }
 
-    func testIncludeExcerptsAndSnippets() throws {
-        XCTAssertEqual(try scope.include("../parts/p.mrk#snippet=s").get(), "Snippet *line*.")
-        XCTAssertEqual(scope.include("../parts/p.mrk#snippet=nope").failure, .snippetNotFound)
-        XCTAssertEqual(scope.include("../parts/p.mrk#top").failure, .unsupported)
-        XCTAssertEqual(scope.include("https://example.com/p.mrk").failure, .remote)
-        XCTAssertEqual(scope.include("img/p.png").failure, .unsupported)
-        let long = try scope.include("../parts/long.md").get()
+    func testAMissingCollectionIsUnavailable() {
+        let gone = LivePreviewMediaLibrary(collection: root.appendingPathComponent("none"))
+        XCTAssertNotNil(gone.unavailable)
+        XCTAssertEqual(gone.scope(for: "a.mrk").image("p.png").failure?.reason, .unreadable)
+    }
+
+    func testIncludeExcerptsAndSnippets() {
+        let text = "markright 0.1\n\n::include{src=\"../parts/p.mrk#snippet=s\"}\n\n::include{src=\"../parts/long.md\"}\n"
+        let got = scope.includes(in: text)
+        XCTAssertEqual(got.includes.count, 2)
+        XCTAssertEqual(got.includes.first?.excerpt, "Snippet *line*.")
+        XCTAssertEqual(got.includes.first?.path, "parts/p.mrk")
+        XCTAssertEqual(got.includes.first?.range.location, (text as NSString).range(of: "::include").location)
+        let long = got.includes.last?.excerpt ?? ""
         XCTAssertEqual(long.split(separator: "\n").count, 13)
         XCTAssertTrue(long.hasPrefix("Line 1\nLine 2\n"))
         XCTAssertTrue(long.hasSuffix("Line 12\n…"))
+        XCTAssertTrue(got.diagnostics.isEmpty)
+    }
+
+    func testIncludeErrorsAreLocalDiagnostics() throws {
+        try Data("A.\n\n::include{src=\"b.mrk\"}\n".utf8).write(to: root.appendingPathComponent("parts/a.mrk"))
+        try Data("B.\n\n::include{src=\"a.mrk\"}\n".utf8).write(to: root.appendingPathComponent("parts/b.mrk"))
+        library = LivePreviewMediaLibrary(collection: root)
+        let text = "Doc.\n\n::include{src=\"../parts/gone.mrk\"}\n\n::include{src=\"../parts/a.mrk\"}\n"
+        let got = scope.includes(in: text)
+        XCTAssertEqual(got.includes.count, 2, "\(got)")
+        XCTAssertEqual(got.includes.first?.refusal, .missing)
+        XCTAssertEqual(got.includes.first?.severity, .error)
+        XCTAssertEqual(got.includes.last?.refusal, MediaRefusal.none)
+        XCTAssertEqual(got.includes.last?.severity, .error)
+        XCTAssertTrue(got.includes.last?.message.contains("parts/a.mrk") ?? false, "\(got)")
+        let ns = text as NSString
+        XCTAssertTrue(got.diagnostics.contains {
+            !$0.nested && $0.range.location == ns.range(of: "::include").location
+        }, "\(got)")
+        XCTAssertTrue(got.diagnostics.contains {
+            $0.nested && $0.range.location == ns.range(of: "::include{src=\"../parts/a").location
+        }, "\(got)")
     }
 
     // MARK: Text view
@@ -152,15 +181,20 @@ final class LivePreviewMediaTests: XCTestCase {
 
     func testOverlayShowsImagesIncludesAndRefusals() {
         let text = "markright 0.1\n\nSee ![a](img/p.png) and ![b](http://example.com/y.png)\n\n"
-            + "::include{src=\"../parts/p.mrk#snippet=s\"}\n\nend"
+            + "::include{src=\"../parts/p.mrk#snippet=s\"}\n\n::include{src=\"../parts/gone.mrk\"}\n\nend"
         let (view, controller) = makeView(text, height: 60)
         let overlay = LivePreviewMediaOverlay(textView: view, scope: scope, itemHeight: 60)
         controller.onApply = { overlay.update($0) }
         view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
-        XCTAssertEqual(overlay.items.map(\.target), ["img/p.png", "http://example.com/y.png", "../parts/p.mrk#snippet=s"])
-        XCTAssertEqual(overlay.items.map(\.content), [
-            .image(NSSize(width: 40, height: 20)), .refused(.remote), .include("Snippet *line*."),
+        XCTAssertEqual(overlay.items.map(\.target), [
+            "img/p.png", "http://example.com/y.png", "../parts/p.mrk#snippet=s", "../parts/gone.mrk",
         ])
+        XCTAssertEqual(overlay.items[0].content, .image(NSSize(width: 40, height: 20)))
+        guard case .refused(let remote) = overlay.items[1].content else { return XCTFail("\(overlay.items)") }
+        XCTAssertEqual(remote.reason, .url)
+        XCTAssertEqual(overlay.items[2].content, .include("Snippet *line*.", problem: nil))
+        guard case .refused(let gone) = overlay.items[3].content else { return XCTFail("\(overlay.items)") }
+        XCTAssertEqual(gone.reason, .missing)
         XCTAssertEqual(overlay.items[1].frame.minY - overlay.items[0].frame.minY, 60, accuracy: 0.01)
         XCTAssertGreaterThan(overlay.items[2].frame.minY, overlay.items[1].frame.maxY)
         XCTAssertEqual(view.subviews.filter { $0 is NSImageView }.count, 1)
@@ -175,14 +209,52 @@ final class LivePreviewMediaTests: XCTestCase {
 
         // The caret in the image block makes it literal and removes its views.
         view.setSelectedRange(NSRange(location: 20, length: 0))
-        XCTAssertEqual(overlay.items.map(\.target), ["../parts/p.mrk#snippet=s"])
+        XCTAssertEqual(overlay.items.map(\.target), ["../parts/p.mrk#snippet=s", "../parts/gone.mrk"])
         XCTAssertEqual(view.subviews.filter { $0 is NSImageView }.count, 0)
         XCTAssertEqual(view.string, text)
 
         // No scope: nothing is read.
         overlay.scope = nil
         view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
-        XCTAssertTrue(overlay.items.allSatisfy { $0.content == .refused(.outsideCollection) })
+        XCTAssertTrue(overlay.items.allSatisfy { $0.content == .refused(.noCollection) })
+    }
+
+    func testOverlayShowsNestedIncludeProblemsBesideTheInclude() throws {
+        try Data("Outer.\n\n::include{src=\"gone.mrk\"}\n".utf8).write(to: root.appendingPathComponent("parts/outer.mrk"))
+        let text = "markright 0.1\n\n::include{src=\"../parts/outer.mrk\"}\n\nend"
+        let (view, controller) = makeView(text, height: 60)
+        let overlay = LivePreviewMediaOverlay(textView: view, scope: scope, itemHeight: 60)
+        controller.onApply = { overlay.update($0) }
+        view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        guard case .include(let excerpt, let problem?) = overlay.items.first?.content else {
+            return XCTFail("\(overlay.items)")
+        }
+        XCTAssertTrue(excerpt.hasPrefix("Outer."))
+        XCTAssertEqual(problem.severity, .error)
+        XCTAssertTrue(problem.message.hasPrefix("In parts/outer.mrk"), problem.message)
+        XCTAssertEqual(view.string, text)
+    }
+
+    func testSavingAnIncludedFileRefreshesDependentPreviews() throws {
+        let text = "markright 0.1\n\n::include{src=\"../parts/p.mrk#snippet=s\"}\n\nend"
+        try Data(text.utf8).write(to: root.appendingPathComponent("notes/doc.mrk"))
+        let (view, controller) = makeView(text, height: 60)
+        let overlay = LivePreviewMediaOverlay(textView: view, scope: scope, itemHeight: 60)
+        controller.onApply = { overlay.update($0) }
+        view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        XCTAssertEqual(overlay.items.first?.content, .include("Snippet *line*.", problem: nil))
+        XCTAssertTrue(library.affects(document: "notes/doc.mrk", changed: "parts/p.mrk"))
+        XCTAssertFalse(library.affects(document: "notes/doc.mrk", changed: "parts/long.md"))
+
+        let edited = "markright 0.1\n\n:::snippet{id=\"s\"}\nEdited.\n:::\n"
+        try Data(edited.utf8).write(to: root.appendingPathComponent("parts/p.mrk"))
+        library.changed("parts/p.mrk")
+        let deadline = Date().addingTimeInterval(2)
+        while overlay.items.first?.content != .include("Edited.", problem: nil), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(overlay.items.first?.content, .include("Edited.", problem: nil))
+        XCTAssertEqual(view.string, text)
     }
 
     func testDefaultThemeReservesNoMediaSpace() {
