@@ -16,6 +16,8 @@
 //! - A save is conditional on the revision it started from. A file changed
 //!   outside the app is never silently overwritten.
 //! - Symbolic links and hidden entries are not followed.
+//! - Documents and assets have stable IDs in a portable manifest
+//!   (`.markright/manifest`, MRK-19 / MRK-R7); see [`Collection::sync_manifest`].
 //! - No network, account or service is used. All of it works offline.
 //!
 //! Shared by the desktop (Tauri) and iOS (C-ABI bridge, MRK-20) clients per
@@ -25,6 +27,7 @@
 mod collection;
 mod error;
 pub mod fs;
+mod identity;
 mod journal;
 pub mod name;
 mod session;
@@ -38,6 +41,11 @@ pub use collection::{
 };
 pub use error::{StorageError, StorageErrorKind, StorageResult};
 pub use fs::{Fault, FaultFs, Fs, InjectedError, Op, RealFs};
+pub use identity::{
+    Collision, EntryClass, MANIFEST_FILE, MAX_HASHED_ASSET_BYTES, MAX_PATH_EVENTS, Manifest,
+    ManifestEntry, ManifestReport, ManifestSource, PathEvent, PathEventKind, Tombstone, derived_id,
+    find_collisions, new_id, valid_id,
+};
 pub use journal::{Recoveries, RecoveryEntry};
 pub use session::{ConflictKind, DocumentSession, ExternalChange, Resolution, SessionStatus};
 
