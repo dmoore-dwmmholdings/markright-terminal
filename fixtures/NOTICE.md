@@ -6,6 +6,10 @@ CommonMark specification by John MacFarlane and contributors, licensed Creative 
 
 The normative compiler comparison permits raw HTML/URL output as inert strings only. This is not the application renderer or an authorization to execute such content. Production sanitization must be tested separately.
 
+## Authored Markright 0.1 baseline vectors (MRK-13)
+
+`markright-baseline-0.1.json` and `format-markers-0.1.json` are authored project test data. The baseline file holds, per MRK-R1 category, the source, the production (sanitized) HTML export, the recognized extensions and the diagnostic codes from `core/` (Comrak =0.59.0). The marker file holds format-profile dispatch vectors that `core/tests/profile.rs` and `test/core-fixtures.test.mjs` both run. Expected values are reviewed test expectations; regenerate the baseline only after review with `MRK_BLESS=1 cargo test --test baseline`.
+
 ## Authored declarative calculator vectors
 
 `bitfields-0.1.json` is authored project test data for the bounded `markright.bitfields/0.1` research profile. It is shared by the JavaScript adapter and native Swift feasibility tests. Expected integer/table values are explicit test expectations. The fixture is trusted test-only input, not an imported document or proof of untrusted JSON validation. Native typed-kernel parity does not cover JavaScript parser-only rules such as duplicate JSON keys, unknown object fields or numeric-token rounding; those retain separate tests and implementation gates.

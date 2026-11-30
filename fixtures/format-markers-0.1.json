@@ -1,0 +1,17 @@
+[
+  {"name": "versionless .mrk is 0.1", "extension": ".mrk", "source": "# Title\n", "enabled": true, "version": "0.1", "code": null},
+  {"name": "explicit 0.1 marker", "extension": ".mrk", "source": "<!-- markright: 0.1 -->\n# Title\n", "enabled": true, "version": "0.1", "code": null},
+  {"name": "BOM then CRLF marker", "extension": ".mrk", "source": "﻿<!-- markright: 0.1 -->\r\nText\r\n", "enabled": true, "version": "0.1", "code": null},
+  {"name": "CR-only marker", "extension": ".mrk", "source": "<!-- markright: 0.1 -->\rText", "enabled": true, "version": "0.1", "code": null},
+  {"name": "unsupported version", "extension": ".mrk", "source": "<!-- markright: 0.2 -->\n::include{src=\"x\"}\n", "enabled": false, "version": null, "code": "unsupported-format-version"},
+  {"name": "non-numeric version", "extension": ".mrk", "source": "<!-- markright: latest -->\n", "enabled": false, "version": null, "code": "invalid-format-marker"},
+  {"name": "no space after comment open", "extension": ".mrk", "source": "<!--markright: 0.1 -->\n", "enabled": false, "version": null, "code": "invalid-format-marker"},
+  {"name": "space before colon", "extension": ".mrk", "source": "<!-- markright : 0.1 -->\n", "enabled": false, "version": null, "code": "invalid-format-marker"},
+  {"name": "leading space", "extension": ".mrk", "source": " <!-- markright: 0.1 -->\n", "enabled": false, "version": null, "code": "invalid-format-marker"},
+  {"name": "bare candidate", "extension": ".mrk", "source": "<!-- markright\n", "enabled": false, "version": null, "code": "invalid-format-marker"},
+  {"name": "other comment is ordinary", "extension": ".mrk", "source": "<!-- markrightish -->\n", "enabled": true, "version": "0.1", "code": null},
+  {"name": "marker on line 2 is ordinary source", "extension": ".mrk", "source": "Text\n<!-- markright: 0.2 -->\n", "enabled": true, "version": "0.1", "code": null},
+  {"name": ".md never opts in", "extension": ".md", "source": "<!-- markright: 0.1 -->\n::include{src=\"x\"}\n", "enabled": false, "version": null, "code": null},
+  {"name": ".md ignores a bad marker", "extension": ".md", "source": "<!-- markright: 9.9 -->\n", "enabled": false, "version": null, "code": null},
+  {"name": ".markdown is ordinary Markdown", "extension": ".markdown", "source": "# T\n", "enabled": false, "version": null, "code": null}
+]

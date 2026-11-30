@@ -12,3 +12,4 @@ spikes/desktop/build/
 
 spikes/.build/
 spikes/.swiftpm/
+core/target/
