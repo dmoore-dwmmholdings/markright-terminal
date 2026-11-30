@@ -6,6 +6,10 @@ publish = false
 description = "Shared Markright core: format 0.1 profile dispatch, Comrak CommonMark/GFM parsing, diagnostics and sanitized export (ADR 0006)."
 license = "UNLICENSED"
 
+[lib]
+# staticlib: linked by the Swift bridge (bridge/apple, ADR 0006 decision 3).
+crate-type = ["rlib", "staticlib"]
+
 [dependencies]
 # ADR 0006: Comrak is the only production parser, pinned exactly.
 comrak = { version = "=0.59.0", default-features = false }
