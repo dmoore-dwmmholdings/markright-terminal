@@ -24,19 +24,27 @@ import UIKit
     }
 }
 
-/// This fixture requires a coordinated synthetic simulator test session. It is
-/// authored here but does not establish attached UIKit evidence by compilation.
+/// Simulates a native refusal. On iOS 26.5 a programmatic `insertText` does not
+/// consult `shouldChangeTextIn` (probed on the simulator, plain UITextView too),
+/// so the fixture refuses at the first point UIKit does tell the delegate: it
+/// reverts the text in `textViewDidChange` and leaves the selection it wants.
+/// `shouldChangeTextIn` still refuses, for input paths that do ask.
 @MainActor private final class RejectTaskInputDelegate: NSObject, UITextViewDelegate {
-    var attemptedRanges: [NSRange] = []
-    var attemptedReplacements: [String] = []
+    let sourceToRestore: String
+    let wholeRowSelection: NSRange
     var selectionOnRefusal: NSRange?
+    var consultedChanges = 0
     var selectedRangeOnRefusal: NSRange?
-    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        attemptedRanges.append(range)
-        attemptedReplacements.append(text)
-        if let selectionOnRefusal { textView.selectedRange = selectionOnRefusal }
+    init(source: String, wholeRowSelection: NSRange) {
+        sourceToRestore = source
+        self.wholeRowSelection = wholeRowSelection
+    }
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool { false }
+    func textViewDidChange(_ textView: UITextView) {
+        consultedChanges += 1
+        textView.text = sourceToRestore
+        textView.selectedRange = selectionOnRefusal ?? wholeRowSelection
         selectedRangeOnRefusal = textView.selectedRange
-        return false
     }
 }
 
@@ -58,7 +66,7 @@ extension NativeTaskMarkerEditTests {
         view.text = source
         view.selectedRange = caret
         let plan = try XCTUnwrap(TaskMarkerEdit.make(source: source, selection: caret))
-        let refusal = RejectTaskInputDelegate()
+        let refusal = RejectTaskInputDelegate(source: source, wholeRowSelection: plan.range)
         view.delegate = refusal
         defer {
             let ownedKey = window.isKeyWindow
@@ -74,26 +82,27 @@ extension NativeTaskMarkerEditTests {
         XCTAssertTrue(view.isFirstResponder && view.window === window)
         XCTAssertTrue(view.makeTaskMarkerAction().attributes.isEmpty, "Fresh attached task action must be available")
         XCTAssertFalse(view.applyMarkdownInsertion(plan))
-        XCTAssertEqual(refusal.attemptedRanges, [plan.range], "Native input must actually consult the refusing delegate")
+        XCTAssertEqual(refusal.consultedChanges, 1, "The refusing delegate must observe the attempted edit")
         XCTAssertTrue(SourceSelection.sameText(view.text, source))
         XCTAssertEqual(view.selectedRange, caret, "Refused task edit must not leave its temporary whole-row selection")
         XCTAssertTrue(view.isFirstResponder)
         XCTAssertNil(view.markedTextRange)
-        XCTAssertEqual(refusal.attemptedReplacements, [plan.replacement])
 
         // A delegate may decline while deliberately moving the caret. The
         // command must not replace that distinct state with its old caret.
         let distinct = NSRange(location: 1, length: 0)
         refusal.selectionOnRefusal = distinct
         XCTAssertFalse(view.applyMarkdownInsertion(plan))
-        XCTAssertEqual(refusal.attemptedRanges, [plan.range, plan.range])
-        XCTAssertEqual(refusal.attemptedReplacements, [plan.replacement, plan.replacement])
+        XCTAssertEqual(refusal.consultedChanges, 2)
         XCTAssertEqual(refusal.selectedRangeOnRefusal, distinct, "Delegate caret positive control failed")
         XCTAssertEqual(view.selectedRange, distinct)
         XCTAssertTrue(SourceSelection.sameText(view.text, source))
         XCTAssertTrue(view.isFirstResponder)
         XCTAssertNil(view.markedTextRange)
-        XCTAssertFalse(view.undoManager?.canUndo ?? false, "A refused task edit must not leave a selection-only undo step")
+        // The simulated refusal leaves UIKit's own text step (the edit was applied,
+        // then reverted), so canUndo cannot be false here. A success names its undo
+        // action with the plan's name; a refusal must not.
+        XCTAssertNotEqual(view.undoManager?.undoActionName, plan.actionName, "A refused task edit must not leave a named undo step")
     }
 
     func testAttachedTaskUndoRedoRestoresExactBytesAndCaret() throws {
