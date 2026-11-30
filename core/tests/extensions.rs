@@ -210,7 +210,10 @@ fn import_and_export_are_lossless() {
         import_bytes(bad, DocumentKind::Markdown, ParseOptions::default()).unwrap_err(),
         ImportError::InvalidUtf8 { offset: 3 }
     );
-    let limit = ParseOptions { max_bytes: 4 };
+    let limit = ParseOptions {
+        max_bytes: 4,
+        ..ParseOptions::default()
+    };
     let err = import_bytes(b"12345", DocumentKind::Markright, limit).unwrap_err();
     assert_eq!(
         err,

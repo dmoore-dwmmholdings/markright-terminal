@@ -14,6 +14,7 @@
 //! - Anything that is not interpreted keeps its source and, when it looks like
 //!   an extension, gets a readable diagnostic.
 
+mod data;
 mod diagnostic;
 mod document;
 mod export;
@@ -21,6 +22,10 @@ mod profile;
 mod source;
 pub mod storage;
 
+pub use data::{
+    Cell, Column, ColumnType, DataBlock, DataError, DataErrorKind, DataLimits, DataLookupError,
+    DataValue, JsonNumber, JsonValue, MAX_SAFE_INTEGER, Table,
+};
 pub use diagnostic::{Diagnostic, Severity};
 pub use document::{Document, Extension, ExtensionKind, ParseError, ParseOptions};
 pub use export::{HtmlExport, ImportError, export_html, export_source, import_bytes};
