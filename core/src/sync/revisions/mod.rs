@@ -23,16 +23,29 @@
 //! - Deletes are tombstone revisions. A stale edit cannot resurrect a
 //!   deleted document; [`Replica::restore`] makes an explicit new revision.
 //!
-//! Not in this module: the conflict compare/resolve UI (MRK-R18 AC3),
-//! encryption (`src/sync-crypto.mjs`), and any Firebase wiring.
+//! - Open conflicts are compared and resolved with [`Replica::compare`]
+//!   and [`Replica::resolve_with`]. A resolution is a new revision; both
+//!   originals stay in the graph (MRK-R18 AC3).
+//! - [`Replica::collect_garbage`] removes only acknowledged revisions the
+//!   remote holds, never an unacknowledged one or one an open conflict
+//!   names; [`Replica::recover`] fetches a collected one back.
+//! - [`ffi`] exposes a replica to native hosts (`markright_revisions.h`).
+//!
+//! Not in this module: the host compare/resolve views, encryption
+//! (`src/sync-crypto.mjs`), and any Firebase wiring.
 
+pub mod ffi;
+mod gc;
 mod merge;
 mod remote;
 mod replica;
+mod resolve;
 
+pub use gc::{GcPolicy, GcReport};
 pub use merge::{TextMerge, merge_text};
 pub use remote::{CasOutcome, MemoryRemote, Remote, RemoteError, RemoteFault, RemoteOp};
 pub use replica::{DocOutcome, LocalError, Replica, SyncError, SyncReport};
+pub use resolve::{Comparison, Resolution};
 
 use std::fmt;
 

@@ -4,6 +4,10 @@
 
 The native workspace editor hosts the MRK-20 live-preview controller with a Source / Live / Reading mode control. Build the core first with `bridge/apple/build-core-xcframework.sh --host-only`; the Xcode project and the native check runner both link it. Behavior and evidence: [live-preview validation](../../docs/live-preview-validation.md#mac-app-editor-mrk-67).
 
+## Conflict compare and resolve (MRK-76)
+
+`Sources/ConflictCompareView.swift` shows an open sync conflict as Before / Your version / Other version columns, with Keep Your Version, Use Other Version and Merge. A resolution is a new revision in the core, so both originals stay listed under Recoverable originals; Restore brings one back as a new edit, fetching it from the remote when local garbage collection removed it. A compare that went stale (resolved on another device) is refused with a message and changes nothing. The native check group "conflict compare/resolve" drives it offscreen against the core's in-memory remote. Real transport is MRK-75; the iOS view remains. Contract: [ADR 0004](../../docs/adr-0004-sync-protocol-model.md#conflict-ui-and-garbage-collection-mrk-76).
+
 ## Companion preview (MRK-46)
 
 MRK-46 adds opt-in partial inline preview beside the source editor and a current-document sidebar marker. Active and unsupported units stay literal; attributed link targets are removed. Evidence and open gates are in `docs/native-companion-preview-validation.md`.

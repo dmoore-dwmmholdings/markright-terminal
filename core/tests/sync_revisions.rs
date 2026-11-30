@@ -13,8 +13,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use markright_core::sync::revisions::{
-    BlobRef, CasOutcome, Conflict, DocOutcome, DocState, LocalError, MemoryRemote, Remote,
-    RemoteError, RemoteFault, RemoteOp, Replica, Revision, RevisionId, SyncError, merge_text,
+    BlobRef, CasOutcome, Conflict, DocOutcome, DocState, GcPolicy, LocalError, MemoryRemote,
+    Remote, RemoteError, RemoteFault, RemoteOp, Replica, Revision, RevisionId, SyncError,
+    merge_text,
 };
 
 const DOC: &str = "0123456789abcdef0123456789abcdef";
@@ -628,6 +629,45 @@ fn run_seed(seed: u64, trace: &mut Vec<String>, stats: &mut Stats) {
                 }
                 _ => "restore skipped".into(),
             }
+        } else if op < 63 {
+            // MRK-R18 AC3: GC at any point never takes a revision the
+            // remote has not acknowledged, nor the current content.
+            let pending: Vec<_> = DOCS.iter().flat_map(|d| r.unacknowledged(d)).collect();
+            // Acknowledged: ancestors of each acknowledged head, walked on
+            // the remote's own graph (independent of the replica's GC).
+            let mut acked = std::collections::HashSet::new();
+            let mut stack: Vec<RevisionId> = DOCS
+                .iter()
+                .filter_map(|d| r.acknowledged(d).cloned())
+                .collect();
+            while let Some(id) = stack.pop() {
+                if let Some(v) = remote.peek_revision(&id)
+                    && acked.insert(id.clone())
+                {
+                    stack.extend(v.parents().cloned());
+                }
+            }
+            let unacked: Vec<_> = r
+                .revisions()
+                .map(|v| v.id.clone())
+                .filter(|id| !acked.contains(id))
+                .collect();
+            let before: Vec<_> = DOCS
+                .iter()
+                .map(|d| r.content(d).map(<[u8]>::to_vec))
+                .collect();
+            let rep = r.collect_garbage(&GcPolicy {
+                keep_history: rng.below(3),
+            });
+            for id in pending.iter().chain(&unacked) {
+                assert!(r.revision(id).is_some(), "seed {seed}: GC took {id}");
+            }
+            let after: Vec<_> = DOCS
+                .iter()
+                .map(|d| r.content(d).map(<[u8]>::to_vec))
+                .collect();
+            assert_eq!(before, after, "seed {seed}: GC changed content");
+            format!("gc -> {rep:?}")
         } else {
             match r.sync(&mut remote) {
                 Ok(rep) => {

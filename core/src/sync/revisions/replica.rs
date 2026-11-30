@@ -72,25 +72,29 @@ pub struct SyncReport {
 }
 
 #[derive(Debug, Clone)]
-struct LocalDoc {
+pub(super) struct LocalDoc {
     /// Last remote head this device saw acknowledged. `tip` descends from it.
-    base: Option<RevisionId>,
+    pub(super) base: Option<RevisionId>,
     /// Current local revision.
-    tip: RevisionId,
+    pub(super) tip: RevisionId,
 }
 
-/// One device. Every local change is an immutable revision. Nothing is
-/// ever removed from the local store, so no unacknowledged revision can be
-/// lost here.
+/// One device. Every local change is an immutable revision. Only
+/// [`Replica::collect_garbage`] removes revisions, and only acknowledged
+/// ones the remote holds; no unacknowledged revision can be lost here.
 #[derive(Debug, Clone)]
 pub struct Replica {
     device: String,
     seq: u64,
-    revisions: HashMap<RevisionId, Revision>,
-    blobs: HashMap<BlobRef, Vec<u8>>,
-    docs: BTreeMap<String, LocalDoc>,
+    pub(super) revisions: HashMap<RevisionId, Revision>,
+    pub(super) blobs: HashMap<BlobRef, Vec<u8>>,
+    pub(super) docs: BTreeMap<String, LocalDoc>,
     /// Revisions the remote is known to hold.
-    published: HashSet<RevisionId>,
+    pub(super) published: HashSet<RevisionId>,
+    /// Acknowledged revisions removed by garbage collection, with their
+    /// parent links so later collections can still walk past them. The
+    /// remote holds them; [`Replica::recover`] fetches one back.
+    pub(super) pruned: HashMap<RevisionId, Vec<RevisionId>>,
 }
 
 impl Replica {
@@ -102,6 +106,7 @@ impl Replica {
             blobs: HashMap::new(),
             docs: BTreeMap::new(),
             published: HashSet::new(),
+            pruned: HashMap::new(),
         }
     }
 
@@ -115,7 +120,8 @@ impl Replica {
         self.docs.keys().map(String::as_str)
     }
 
-    /// Every revision this device holds. Nothing is ever removed.
+    /// Every revision this device holds. Only garbage collection removes
+    /// any, and never an unacknowledged one.
     pub fn revisions(&self) -> impl Iterator<Item = &Revision> {
         self.revisions.values()
     }
@@ -166,14 +172,14 @@ impl Replica {
         }
     }
 
-    fn tip_rev(&self, document: &str) -> Result<&Revision, LocalError> {
+    pub(super) fn tip_rev(&self, document: &str) -> Result<&Revision, LocalError> {
         let d = self.docs.get(document).ok_or(LocalError::UnknownDocument)?;
         Ok(&self.revisions[&d.tip])
     }
 
     // ----- local changes -----
 
-    fn store_blob(&mut self, bytes: &[u8]) -> BlobRef {
+    pub(super) fn store_blob(&mut self, bytes: &[u8]) -> BlobRef {
         let blob = BlobRef::of(bytes);
         self.blobs
             .entry(blob.clone())
@@ -205,7 +211,7 @@ impl Replica {
     }
 
     /// A new revision on the local tip.
-    fn advance(
+    pub(super) fn advance(
         &mut self,
         document: &str,
         state: DocState,
@@ -300,8 +306,9 @@ impl Replica {
         self.advance(document, state, conflicts)
     }
 
-    /// Mark a conflict resolved. The preserved revision stays in history.
-    /// (The compare/resolve UI of MRK-R18 AC3 builds on this.)
+    /// Mark a conflict resolved and keep the current version. The preserved
+    /// revision stays in history. See [`Replica::resolve_with`] for the
+    /// other choices of the compare/resolve UI (MRK-R18 AC3).
     pub fn resolve(
         &mut self,
         document: &str,
@@ -325,7 +332,7 @@ impl Replica {
 
     /// Whether `a` is `b` or an ancestor of `b` in the local store.
     /// No revision (`None`) is an ancestor of everything.
-    fn is_ancestor(&self, a: Option<&RevisionId>, b: Option<&RevisionId>) -> bool {
+    pub(super) fn is_ancestor(&self, a: Option<&RevisionId>, b: Option<&RevisionId>) -> bool {
         let Some(a) = a else { return true };
         let Some(b) = b else { return false };
         let mut seen = HashSet::new();
@@ -473,7 +480,9 @@ impl Replica {
             if !seen.insert(id.clone()) {
                 continue;
             }
-            if self.revisions.contains_key(&id) {
+            if self.revisions.contains_key(&id) || self.pruned.contains_key(&id) {
+                // Known. A pruned revision and its ancestors are acknowledged
+                // history the remote holds; they are not fetched again.
                 self.published.insert(id);
                 continue;
             }

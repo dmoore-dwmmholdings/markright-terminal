@@ -99,6 +99,7 @@ def main():
     )] + [
         DIRECTORY / "Sources" / "MacSourceEditor.swift",
         DIRECTORY / "Sources" / "MacCollectionWorkspace.swift",
+        DIRECTORY / "Sources" / "ConflictCompareView.swift",
         DIRECTORY / "NativeCollectionChecks" / "main.swift",
         DIRECTORY / "NativeCollectionChecks" / "SearchChecks.swift",
         DIRECTORY / "NativeCollectionChecks" / "ExportChecks.swift",
@@ -111,6 +112,7 @@ def main():
         DIRECTORY / "NativeCollectionChecks" / "OutlineChecks.swift",
         DIRECTORY / "NativeCollectionChecks" / "PreviewChecks.swift",
         DIRECTORY / "NativeCollectionChecks" / "LivePreviewChecks.swift",
+        DIRECTORY / "NativeCollectionChecks" / "ConflictChecks.swift",
     ]
     require_headroom()
     subprocess.run([
