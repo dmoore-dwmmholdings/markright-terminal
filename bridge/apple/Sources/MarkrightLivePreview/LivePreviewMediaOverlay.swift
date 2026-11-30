@@ -12,13 +12,17 @@ import MarkrightCore
 /// holds the caret is literal: the core reports no media block for it, and
 /// its views are removed.
 ///
-/// Files are read only through `scope`. With no scope nothing is read and
-/// each item shows why. Results are cached by target; call `reload()` when
-/// files may have changed.
+/// Files are read only through `scope`, which asks the Rust core (MRK-77):
+/// images and includes follow the reference rules, and include problems
+/// (missing, cycle, limits) show beside the include as local diagnostics.
+/// With no scope nothing is read and each item shows why. When the scope's
+/// library reports a change this document depends on, the overlay reloads.
 @MainActor
 public final class LivePreviewMediaOverlay {
     public let textView: NSTextView
-    public var scope: LivePreviewMediaScope? { didSet { if scope != oldValue { reload() } } }
+    public var scope: LivePreviewMediaScope? {
+        didSet { if scope != oldValue { observe(); reload() } }
+    }
     /// Height of one item's slot. Match the styler theme's `mediaBlockHeight`.
     public var itemHeight: CGFloat
 
@@ -26,7 +30,7 @@ public final class LivePreviewMediaOverlay {
     public struct Item: Equatable {
         public enum Content: Equatable {
             case image(NSSize)
-            case include(String)
+            case include(String, problem: LivePreviewIncludeProblem?)
             case refused(LivePreviewMediaScope.Refusal)
         }
         public let target: String
@@ -37,26 +41,42 @@ public final class LivePreviewMediaOverlay {
 
     public private(set) var items: [Item] = []
 
-    private enum Loaded {
-        case image(NSImage)
-        case include(String)
-        case refused(LivePreviewMediaScope.Refusal)
-    }
-
-    private var cache: [String: Loaded] = [:]
-    private var views: [String: NSView] = [:]
+    private let planner: LivePreviewMediaPlanner
+    private var views: [String: (content: LivePreviewMediaContent, view: NSView, shown: Item.Content)] = [:]
     private var last: LivePreview?
+    private var observer: NSObjectProtocol?
 
     public init(textView: NSTextView, scope: LivePreviewMediaScope?, itemHeight: CGFloat) {
         self.textView = textView
         self.scope = scope
         self.itemHeight = itemHeight
+        planner = LivePreviewMediaPlanner(scope: scope)
+        observe()
+    }
+
+    isolated deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    private func observe() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        guard let scope else { return }
+        let library = scope.library
+        let document = scope.document
+        observer = NotificationCenter.default.addObserver(
+            forName: LivePreviewMediaLibrary.didChange, object: library, queue: .main
+        ) { [weak self] note in
+            guard library.mustReload(document, after: note) else { return }
+            MainActor.assumeIsolated { self?.reload() }
+        }
     }
 
     /// Forget loaded files and show the last preview again.
     public func reload() {
-        cache.removeAll()
-        for view in views.values { view.removeFromSuperview() }
+        planner.scope = scope
+        planner.forget()
+        for entry in views.values { entry.view.removeFromSuperview() }
         views.removeAll()
         update(last)
     }
@@ -66,41 +86,37 @@ public final class LivePreviewMediaOverlay {
     /// view's width changes.
     public func update(_ preview: LivePreview?) {
         last = preview
+        planner.scope = scope
         var shown: [Item] = []
         var keep: Set<String> = []
-        let text = textView.string as NSString
+        let string = textView.string
+        let text = string as NSString
         if let preview, itemHeight > 0 {
-            let targets = preview.decorations.filter { $0.role == .imageTarget || $0.role == .includeTarget }
-            for block in preview.decorations {
-                guard case .mediaBlock(let count) = block.role, NSMaxRange(block.range) <= text.length,
-                      let bottom = bottom(of: block.range, in: text)
-                else { continue }
-                let inside = targets.filter {
-                    $0.range.location >= block.range.location && NSMaxRange($0.range) <= NSMaxRange(block.range)
+            for slot in planner.slots(preview, text: string) {
+                guard let bottom = bottom(of: slot.block, in: text) else { continue }
+                let frame = NSRect(
+                    x: textView.textContainerOrigin.x + inset,
+                    y: bottom + CGFloat(slot.slot) * itemHeight + 4,
+                    width: max(0, contentWidth - 2 * inset),
+                    height: max(0, itemHeight - 8))
+                let key = "\(slot.isInclude ? "i" : "m")|\(slot.block.location)|\(slot.slot)|\(slot.target)"
+                if let old = views[key], old.content != slot.content {
+                    old.view.removeFromSuperview()
+                    views[key] = nil
                 }
-                for (slot, target) in inside.prefix(count).enumerated() {
-                    let raw = text.substring(with: target.range)
-                    let isInclude = target.role == .includeTarget
-                    let frame = NSRect(
-                        x: textView.textContainerOrigin.x + inset,
-                        y: bottom + CGFloat(slot) * itemHeight + 4,
-                        width: max(0, contentWidth - 2 * inset),
-                        height: max(0, itemHeight - 8))
-                    let key = "\(isInclude ? "i" : "m")|\(block.range.location)|\(slot)|\(raw)"
-                    let loaded = load(raw, isInclude: isInclude)
-                    let view = views[key] ?? makeView(loaded, target: raw, isInclude: isInclude)
-                    if views[key] == nil {
-                        views[key] = view
-                        textView.addSubview(view)
-                    }
-                    view.frame = frame
-                    keep.insert(key)
-                    shown.append(Item(target: raw, isInclude: isInclude, content: content(loaded), frame: frame))
+                if views[key] == nil {
+                    let made = makeView(slot.content, target: slot.target, isInclude: slot.isInclude)
+                    views[key] = (slot.content, made.view, made.shown)
+                    textView.addSubview(made.view)
                 }
+                guard let entry = views[key] else { continue }
+                entry.view.frame = frame
+                keep.insert(key)
+                shown.append(Item(target: slot.target, isInclude: slot.isInclude, content: entry.shown, frame: frame))
             }
         }
-        for (key, view) in views where !keep.contains(key) {
-            view.removeFromSuperview()
+        for (key, entry) in views where !keep.contains(key) {
+            entry.view.removeFromSuperview()
             views[key] = nil
         }
         items = shown
@@ -115,60 +131,44 @@ public final class LivePreviewMediaOverlay {
         return usable - 2 * (container?.lineFragmentPadding ?? 0)
     }
 
-    private func content(_ loaded: Loaded) -> Item.Content {
-        switch loaded {
-        case .image(let image): return .image(image.size)
-        case .include(let text): return .include(text)
-        case .refused(let why): return .refused(why)
-        }
-    }
-
-    private func load(_ target: String, isInclude: Bool) -> Loaded {
-        let key = (isInclude ? "i|" : "m|") + target
-        if let hit = cache[key] { return hit }
-        let loaded: Loaded
-        if let scope {
-            if isInclude {
-                switch scope.include(target) {
-                case .success(let text): loaded = .include(text)
-                case .failure(let why): loaded = .refused(why)
-                }
-            } else {
-                switch scope.image(target) {
-                case .success(let data):
-                    loaded = NSImage(data: data).map(Loaded.image) ?? .refused(.unreadable)
-                case .failure(let why): loaded = .refused(why)
-                }
+    private func makeView(
+        _ content: LivePreviewMediaContent, target: String, isInclude: Bool
+    ) -> (view: NSView, shown: Item.Content) {
+        switch content {
+        case .image(let data):
+            guard let image = NSImage(data: data) else {
+                let why = LivePreviewMediaScope.Refusal(reason: .unreadable, message: "The image could not be decoded.")
+                return makeView(.refused(why), target: target, isInclude: isInclude)
             }
-        } else {
-            loaded = .refused(.outsideCollection)
-        }
-        cache[key] = loaded
-        return loaded
-    }
-
-    private func makeView(_ loaded: Loaded, target: String, isInclude: Bool) -> NSView {
-        switch loaded {
-        case .image(let image):
             let view = NSImageView(image: image)
             view.imageScaling = .scaleProportionallyDown
             view.imageAlignment = .alignLeft
             view.setAccessibilityLabel("Image \(target)")
-            return view
-        case .include(let excerpt):
+            return (view, .image(image.size))
+        case .include(let excerpt, let problem):
             let label = NSTextField(wrappingLabelWithString: excerpt)
             label.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
             label.textColor = .secondaryLabelColor
             label.lineBreakMode = .byTruncatingTail
             label.setAccessibilityLabel("Included from \(target)")
-            return label
+            guard let problem else { return (label, .include(excerpt, problem: nil)) }
+            let note = NSTextField(labelWithString: "\(problem.severity == .error ? "Error" : "Warning"): \(problem.message)")
+            note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            note.textColor = problem.severity == .error ? .systemRed : .systemOrange
+            note.lineBreakMode = .byTruncatingTail
+            note.setAccessibilityLabel("Include \(target) problem. \(problem.message)")
+            let stack = NSStackView(views: [note, label])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 2
+            return (stack, .include(excerpt, problem: problem))
         case .refused(let why):
             let what = isInclude ? "Include" : "Image"
             let label = NSTextField(labelWithString: "\(what) not shown: \(why.message)")
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            label.textColor = .secondaryLabelColor
+            label.textColor = isInclude ? .systemRed : .secondaryLabelColor
             label.setAccessibilityLabel("\(what) \(target) not shown. \(why.message)")
-            return label
+            return (label, .refused(why))
         }
     }
 

@@ -127,6 +127,8 @@ public enum PreviewError: Error, Equatable, Sendable {
     case invalidSelection
     case tooManyDecorations
     case internalError
+    /// The collection folder could not be read (ABI 4).
+    case unavailable
     case unknown(Int32)
     case abiMismatch(found: UInt32)
 
@@ -138,6 +140,7 @@ public enum PreviewError: Error, Equatable, Sendable {
         case MRK_STATUS_INVALID_SELECTION: self = .invalidSelection
         case MRK_STATUS_TOO_MANY_DECORATIONS: self = .tooManyDecorations
         case MRK_STATUS_INTERNAL: self = .internalError
+        case MRK_STATUS_UNAVAILABLE: self = .unavailable
         default: self = .unknown(status)
         }
     }
@@ -158,6 +161,7 @@ public enum PreviewError: Error, Equatable, Sendable {
         case .invalidSelection: return MRK_STATUS_INVALID_SELECTION
         case .tooManyDecorations: return MRK_STATUS_TOO_MANY_DECORATIONS
         case .internalError: return MRK_STATUS_INTERNAL
+        case .unavailable: return MRK_STATUS_UNAVAILABLE
         case .unknown(let s): return s
         case .abiMismatch: return MRK_STATUS_INTERNAL
         }

@@ -57,10 +57,12 @@ pub use references::{
     Anchor, BundleOptions, BundlePlan, Composition, CompositionCache, ComputedContent,
     ComputedOutput, ComputedState, DocumentFacts, DocumentReferences, ExportNote, ExportOptions,
     ExternalGrants, FoundReference, FrozenResult, FrozenResults, GrantError, IncludeDiagnostic,
-    IncludeLimits, Inclusion, Note, RecoveredRename, Reference, ReferenceEdit, ReferenceIndex,
-    ReferenceKind, ReferenceStatus, RenamePolicy, RenameReport, ResolveError, Resolved,
-    ScriptFingerprint, StaticExport, Target, UnreadableDocument, UnresolvedReference,
-    document_facts, relative_path, resolve_target, script_fingerprints,
+    IncludeLimits, Inclusion, Note, PREVIEW_IMAGE_EXTENSIONS, PreviewComposition,
+    PreviewDiagnostic, PreviewImage, PreviewInclude, PreviewRefusal, PreviewScope, RecoveredRename,
+    Reference, ReferenceEdit, ReferenceIndex, ReferenceKind, ReferenceStatus, RenamePolicy,
+    RenameReport, ResolveError, Resolved, ScriptFingerprint, StaticExport, Target,
+    UnreadableDocument, UnresolvedReference, document_facts, relative_path, resolve_target,
+    script_fingerprints,
 };
 pub use session::{ConflictKind, DocumentSession, ExternalChange, Resolution, SessionStatus};
 
