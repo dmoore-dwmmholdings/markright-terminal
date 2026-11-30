@@ -1,3 +1,5 @@
+import MarkrightCore
+import MarkrightLivePreview
 import SwiftUI
 import UIKit
 
@@ -135,8 +137,35 @@ struct NativeSourceEditor: UIViewRepresentable {
     let id: Int
     var selection = SourceSelection.beginning
     var wholeDocument = false
+    /// Live-preview display mode (MRK-R8) for the whole-document editor; nil
+    /// keeps the plain source field. Source shows plain monospaced source,
+    /// live hides syntax outside the active unit and reading previews every
+    /// line read-only. Every mode changes attributes only, never the text.
+    var mode: PreviewMode? = nil
+    var kind: DocumentKind = .markright
     let onChange: (String, Bool, NSRange) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(onChange: onChange) }
+
+    /// Document kind from the filename: `.md` is CommonMark/GFM, anything else Markright.
+    static func kind(forFileName name: String) -> DocumentKind {
+        (name as NSString).pathExtension.lowercased() == "md" ? .markdown : .markright
+    }
+
+    /// Source mode keeps a monospaced source face; live and reading use the
+    /// proportional preview face with monospaced code. Sized from Dynamic Type.
+    static func styler(for mode: PreviewMode) -> LivePreviewStyler {
+        var theme = LivePreviewTheme(size: UIFont.preferredFont(forTextStyle: .body).pointSize)
+        if mode == .source { theme.font = theme.codeFont }
+        return LivePreviewStyler(theme: theme)
+    }
+
+    var accessibilityLabel: String {
+        guard wholeDocument else { return "Source for block \(id)" }
+        return mode == .reading ? "Document reading view" : "Document Markdown source"
+    }
+
+    /// Reading mode is a read-only, still selectable view of the same source.
+    static func allowsEditing(_ mode: PreviewMode?) -> Bool { mode != .reading }
     func makeUIView(context: Context) -> UITextView {
         let view = SourceTextView()
         view.allowsMarkdownInsertion = wholeDocument
@@ -153,46 +182,79 @@ struct NativeSourceEditor: UIViewRepresentable {
         view.autocapitalizationType = .none
         view.spellCheckingType = .no
         view.accessibilityIdentifier = wholeDocument ? "document-source-editor" : "source-editor-\(id)"
-        view.accessibilityLabel = wholeDocument ? "Document Markdown source" : "Source for block \(id)"
+        view.accessibilityLabel = accessibilityLabel
         view.text = value
         Self.restoreSelection(selection, in: view)
+        view.isEditable = Self.allowsEditing(mode)
         view.delegate = context.coordinator
+        if let mode { context.coordinator.attachPreview(to: view, mode: mode, kind: kind) }
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.onChange = onChange
         (view as? SourceTextView)?.allowsMarkdownInsertion = wholeDocument
         (view as? SourceTextView)?.allowsSourceNavigation = wholeDocument
-        Self.apply(value, selection: selection, to: view)
+        if view.accessibilityLabel != accessibilityLabel { view.accessibilityLabel = accessibilityLabel }
+        if view.markedTextRange == nil, view.isEditable != Self.allowsEditing(mode) { view.isEditable = Self.allowsEditing(mode) }
+        let replaced = Self.apply(value, selection: selection, to: view)
+        if let mode { context.coordinator.updatePreview(mode: mode, kind: kind, textReplaced: replaced) }
     }
-    static func apply(_ value: String, selection: NSRange, to view: UITextView) {
+    /// Returns true when the view's source was replaced.
+    @discardableResult
+    static func apply(_ value: String, selection: NSRange, to view: UITextView) -> Bool {
         // Avoid selection resets and marked-text replacement during SwiftUI updates.
-        if view.markedTextRange == nil && !SourceSelection.sameText(view.text, value) {
-            let delegate = view.delegate
-            view.delegate = nil
-            view.text = value
-            Self.restoreSelection(selection, in: view)
-            view.delegate = delegate
-        }
+        guard view.markedTextRange == nil && !SourceSelection.sameText(view.text, value) else { return false }
+        let delegate = view.delegate
+        view.delegate = nil
+        view.text = value
+        Self.restoreSelection(selection, in: view)
+        view.delegate = delegate
+        return true
     }
     static func restoreSelection(_ range: NSRange, in view: UITextView) {
         view.selectedRange = SourceSelection.isValid(range, in: view.text) ? range : SourceSelection.beginning
     }
     static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
         coordinator.finishComposition(view)
+        coordinator.preview = nil
         (view as? SourceTextView)?.focusesOnAttachment = false
         view.delegate = nil
     }
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var onChange: (String, Bool, NSRange) -> Void
+        /// Restyles the whole-document view after each text or selection
+        /// change (MRK-R8). UIKit has no notifications for this, so the
+        /// delegate drives it; the controller pauses while text is marked.
+        var preview: LivePreviewTextController?
         init(onChange: @escaping (String, Bool, NSRange) -> Void) { self.onChange = onChange }
+        func attachPreview(to view: UITextView, mode: PreviewMode, kind: DocumentKind) {
+            preview = LivePreviewTextController(textView: view, kind: kind, mode: mode, styler: NativeSourceEditor.styler(for: mode))
+        }
+        /// A programmatic `text` replacement reaches no delegate method, so
+        /// restyle here; a mode or kind change restyles once.
+        func updatePreview(mode: PreviewMode, kind: DocumentKind, textReplaced: Bool) {
+            guard let preview else { return }
+            if preview.mode != mode || preview.kind != kind {
+                preview.kind = kind
+                preview.styler = NativeSourceEditor.styler(for: mode)
+                preview.mode = mode
+            } else if textReplaced {
+                preview.restyle()
+            }
+        }
         func finishComposition(_ textView: UITextView) {
             // Native teardown commits visible marked text before the view disappears.
             textView.unmarkText()
+            preview?.textDidChange()
             onChange(textView.text, false, textView.selectedRange)
         }
         func textViewDidEndEditing(_ textView: UITextView) { finishComposition(textView) }
-        func report(_ textView: UITextView) { onChange(textView.text, textView.markedTextRange != nil, textView.selectedRange) }
+        /// Restyle, then report. Attribute changes never alter the reported
+        /// text, so a restyle makes no source revision.
+        func report(_ textView: UITextView) {
+            preview?.textDidChange()
+            onChange(textView.text, textView.markedTextRange != nil, textView.selectedRange)
+        }
         func textViewDidChange(_ textView: UITextView) { report(textView) }
         func textViewDidChangeSelection(_ textView: UITextView) {
             report(textView)
@@ -225,6 +287,8 @@ struct NativeSourceEditor: UIViewRepresentable {
 struct EditorScreen: View {
     @State private var model: EditorModel
     @State private var showsSourcePreview = false
+    /// Whole-document editor display mode (MRK-R8). Live is the default.
+    @State private var editorMode: PreviewMode = .live
     private let title: String
     private let onEdit: (() -> Void)?
     init(model: EditorModel? = nil, title: String = "Markright spike", onEdit: (() -> Void)? = nil) {
@@ -286,12 +350,23 @@ struct EditorScreen: View {
     @ViewBuilder private var documentRows: some View {
         Text("Interaction prototype. Not a complete Markdown editor.").font(.caption).foregroundStyle(.primary)
         if model.sourceMode {
-            Toggle("Live preview", isOn: $showsSourcePreview)
+            Picker("Editor mode", selection: $editorMode) {
+                Text("Source").tag(PreviewMode.source)
+                Text("Live").tag(PreviewMode.live)
+                Text("Reading").tag(PreviewMode.reading)
+            }
+            .pickerStyle(.segmented)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("editor-mode-picker")
+            .accessibilityHint("Source shows plain source. Live hides syntax outside the lines you edit. Reading is read-only.")
+            .disabled(model.composing)
+            Toggle("Preview panel", isOn: $showsSourcePreview)
                 .font(.body).frame(minHeight: 44)
                 .accessibilityIdentifier("live-preview-toggle")
                 .disabled(model.composing)
             let generation = model.editingGeneration
-            NativeSourceEditor(value: model.documentSource, id: -1, selection: model.documentSelection, wholeDocument: true) { value, composing, selection in
+            NativeSourceEditor(value: model.documentSource, id: -1, selection: model.documentSelection, wholeDocument: true,
+                               mode: editorMode, kind: NativeSourceEditor.kind(forFileName: title)) { value, composing, selection in
                 model.updateDocumentSource(value, composing: composing, generation: generation, selection: selection)
             }.id(generation).frame(height: 500)
             if showsSourcePreview {

@@ -3,7 +3,8 @@
 This is the first slice of MRK-R8: the shared Rust projection, the C ABI
 and Swift bridge (ADR 0006 decision 3), and an attribute-only text
 controller for AppKit and UIKit. MRK-67 puts the controller in the Mac
-research app editor (see "Mac app editor" below).
+research app editor (see "Mac app editor" below), and MRK-68 puts it in
+the iOS app's whole-document editor (see "iOS app editor" below).
 
 ## Design
 
@@ -132,14 +133,53 @@ run `bridge/apple/build-core-xcframework.sh --host-only` first.
 | New group: workspace live editor (default live, `.md` kind, exact typed bytes saved, mode switches make no revision or write) | Pass |
 | `xcodegen` + `xcodebuild` Debug app build with the bridge package, warnings as errors, private DerivedData | Pass |
 
+## iOS app editor (MRK-68)
+
+The iOS research app in `spikes/ios-editor` hosts the controller in its
+whole-document `UITextView` editor (the **Source** screen).
+
+- A segmented **Editor mode** control above the editor selects Source,
+  Live or Reading. Live is the default. The control is disabled while
+  text is composing.
+- Source mode uses the monospaced source face. Live hides syntax outside
+  the active unit. Reading previews every line and makes the view
+  read-only but selectable; its accessibility label is "Document reading
+  view". The face is sized from the Dynamic Type body size when the
+  editor opens.
+- UIKit has no text-change notifications for this, so the editor's
+  `UITextViewDelegate` coordinator drives the controller: every change or
+  selection report restyles first, then reports the exact source. The
+  controller pauses while text is marked; committing the composition
+  restyles.
+- The document kind comes from the filename, as on the Mac.
+- Mode changes and restyles change attributes only. They make no source
+  revision and schedule no save. Open and save keep the existing
+  `CollectionStore` path. A SwiftUI-driven text replacement reaches no
+  delegate method, so the editor restyles it explicitly.
+- The per-block editors and the block reading view are unchanged. The
+  MRK-46 companion panel toggle is now named **Preview panel**.
+
+Build: `project.yml` adds the bridge as a local Swift package. Build the
+full XCFramework (not `--host-only`) first. The simulator slice is arm64
+only, so pass `ARCHS=arm64`.
+
+| Check (2026-11-30, iOS 26.5 simulator, dedicated device by UDID, deleted after) | Result |
+| :- | :- |
+| `xcodebuild build-for-testing`, warnings as errors, private DerivedData | Pass |
+| New unit class `NativeLivePreviewEditorTests` (7): delegate typing of emphasis, link and image without caret jumps, active line revealed, mode switches with no source revision, programmatic replacement, marked-text pause and commit, attached insertion undo/redo, reading refuses source commands | Pass |
+| Full unit bundle: 248 tests | 238 pass; 10 assertion failures in the pre-existing `NativeTaskMarkerEditTests.testAttachedNativeRefusalRestoresOnlyTheExpandedCaretSelection`, which fails the same way on `origin/main` without this change |
+| New UI test `LivePreviewEditorUITests` (Live default, typing, Reading keeps bytes and label, Source, exact bytes after Done editing) and the 12 `EditorInteractionTests`, including the accessibility audits | Pass (13) |
+| `swift test --package-path spikes`, warnings as errors (shared Mac corpus) | Pass |
+
 ## Open gates
 
 - Real OS input methods (MRK-55) and VoiceOver (MRK-54) are owner gates
   under ADR 0006. The tests here use programmatic marked text and the
   accessibility API only.
-- The controller is in the Mac research app (MRK-67) but not yet in an
-  iOS app (MRK-68). The Mac checks are offscreen and programmatic; an
-  attended run with a real keyboard, IME and VoiceOver is still open.
+- The controller is in the Mac research app (MRK-67) and the iOS
+  research app (MRK-68). The Mac checks are offscreen and programmatic,
+  and the iOS checks run on a simulator only; an attended run with a real
+  keyboard, IME and VoiceOver, and a physical iOS device, is still open.
 - Windows and Linux (MRK-R8 on all platforms) are not started.
 - Table grid rendering, image loading and include resolution are display
   follow-ups.
