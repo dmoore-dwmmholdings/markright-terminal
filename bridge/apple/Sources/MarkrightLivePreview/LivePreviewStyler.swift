@@ -64,16 +64,45 @@ public struct LivePreviewStyler {
         let length = text.length
         let all = NSRange(location: 0, length: length)
         text.setAttributes(theme.baseAttributes, range: all)
-        // Order: block styles first, then inline styles, hidden syntax last
-        // so it wins over any style under it.
-        let ordered = preview.decorations.sorted { rank($0.role) < rank($1.role) }
-        for decoration in ordered {
+        for decoration in ordered(preview.decorations) {
             let range = NSIntersectionRange(decoration.range, all)
             guard range.length > 0 || decoration.range.length == 0, NSMaxRange(decoration.range) <= length else {
                 continue
             }
             style(decoration.role, range: range, in: text)
         }
+    }
+
+    /// Apply a session update (MRK-69): reset each range in `restyle` to
+    /// the base style and apply the changed decorations clipped to it.
+    /// Attributes outside the ranges are left as they are. The result
+    /// equals `apply(preview, to:)` when the text's attributes were last
+    /// set from the session's previous update.
+    public func apply(_ preview: LivePreview, restyle: PreviewRestyle, to text: NSMutableAttributedString) {
+        if restyle.isFull {
+            apply(preview, to: text)
+            return
+        }
+        let length = text.length
+        let decorations = ordered(restyle.changed)
+        for dirty in restyle.ranges {
+            let range = NSIntersectionRange(dirty, NSRange(location: 0, length: length))
+            guard range.length > 0 else { continue }
+            text.setAttributes(theme.baseAttributes, range: range)
+            for decoration in decorations where NSMaxRange(decoration.range) <= length {
+                let clipped = NSIntersectionRange(decoration.range, range)
+                if clipped.length > 0 { style(decoration.role, range: clipped, in: text) }
+            }
+        }
+    }
+
+    /// Block styles first, then inline styles, hidden syntax last so it
+    /// wins over any style under it. Ties keep projection order, so a full
+    /// and a range-restricted apply give the same attributes.
+    private func ordered(_ decorations: [PreviewDecoration]) -> [PreviewDecoration] {
+        decorations.enumerated()
+            .sorted { (rank($0.element.role), $0.offset) < (rank($1.element.role), $1.offset) }
+            .map(\.element)
     }
 
     private func rank(_ role: PreviewRole) -> Int {

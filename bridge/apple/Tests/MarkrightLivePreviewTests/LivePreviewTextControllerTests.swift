@@ -240,5 +240,50 @@ final class LivePreviewTextControllerTests: XCTestCase {
         XCTAssertEqual(view.accessibilitySelectedTextRange(), NSRange(location: 5, length: 0))
         XCTAssertNil(controller.lastError)
     }
+
+    /// MRK-69: after typing, deleting, pasting, undo, caret moves and a
+    /// whole-string replace, the incrementally restyled storage has the
+    /// same attributes as a full restyle of the same text.
+    func testIncrementalRestyleMatchesAFullRestyle() {
+        view.string = "# Title\n\nSome *em* and **strong** `code`.\n\n- [x] item\n\n```\nfenced\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n"
+        let controller = LivePreviewTextController(textView: view, kind: .markright)
+        func check(_ step: String) {
+            let copy = NSMutableAttributedString(string: view.string)
+            let full = try! MarkrightCore.livePreview(
+                source: view.string, kind: .markright, mode: controller.mode, selection: view.selectedRange())
+            controller.styler.apply(full, to: copy)
+            let storage = view.textStorage!
+            var at = 0
+            while at < storage.length {
+                var a = NSRange(), b = NSRange()
+                let mine = storage.attributes(at: at, effectiveRange: &a)
+                let want = copy.attributes(at: at, effectiveRange: &b)
+                XCTAssertEqual(NSDictionary(dictionary: mine), NSDictionary(dictionary: want), "\(step) at \(at)")
+                if NSDictionary(dictionary: mine) != NSDictionary(dictionary: want) { return }
+                at = min(NSMaxRange(a), NSMaxRange(b))
+            }
+        }
+        check("initial")
+        view.setSelectedRange(NSRange(location: 15, length: 0))
+        type(" more *x* text")
+        check("typed")
+        for _ in 0..<4 { edit { view.deleteBackward(nil) } }
+        check("deleted")
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        check("moved")
+        edit { view.insertText("**b** ", replacementRange: NSRange(location: 9, length: 0)) }
+        check("inserted")
+        delegate.undo.undo()
+        check("undone")
+        view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+        check("moved to end")
+        view.string = view.string.replacingOccurrences(of: "Title", with: "Name")
+        controller.textDidChange()
+        check("replaced")
+        let count = controller.restyleCount
+        controller.invalidate()
+        XCTAssertEqual(controller.restyleCount, count + 1)
+        check("invalidated")
+    }
 }
 #endif

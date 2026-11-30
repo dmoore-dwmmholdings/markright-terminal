@@ -157,12 +157,29 @@ public enum MarkrightCore {
         selection: NSRange,
         shouldCancel: (() -> Bool)? = nil
     ) throws(PreviewError) -> LivePreview {
+        try call(source: source, mode: mode, selection: selection, shouldCancel: shouldCancel) {
+            bytes, sel, callback, context, handle in
+            mrk_live_preview(
+                bytes.baseAddress, bytes.count, kind.rawValue, mode.rawValue,
+                sel.0, sel.1, callback, context, &handle)
+        }.preview
+    }
+
+    /// Checks the ABI and the selection, runs `body` with the source bytes
+    /// and a cancel callback, and reads the result.
+    static func call(
+        source: String,
+        mode: PreviewMode,
+        selection: NSRange,
+        shouldCancel: (() -> Bool)?,
+        _ body: (
+            UnsafeBufferPointer<UInt8>, (UInt32, UInt32), MrkCancelFn?, UnsafeMutableRawPointer,
+            inout OpaquePointer?
+        ) -> Int32
+    ) throws(PreviewError) -> (preview: LivePreview, restyle: PreviewRestyle) {
         let found = mrk_abi_version()
         guard found == expectedABIVersion else { throw .abiMismatch(found: found) }
-        guard selection.location != NSNotFound,
-              selection.location >= 0, selection.length >= 0,
-              selection.location <= Int(UInt32.max) - selection.length
-        else { throw .invalidSelection }
+        guard let sel = units(selection) else { throw .invalidSelection }
 
         let box = CancelBox(shouldCancel)
         var text = source
@@ -173,13 +190,7 @@ public enum MarkrightCore {
                 guard let ctx else { return false }
                 return Unmanaged<CancelBox>.fromOpaque(ctx).takeUnretainedValue().check()
             }
-            return text.withUTF8 { bytes in
-                mrk_live_preview(
-                    bytes.baseAddress, bytes.count,
-                    kind.rawValue, mode.rawValue,
-                    UInt32(selection.location), UInt32(selection.location + selection.length),
-                    callback, context, &handle)
-            }
+            return text.withUTF8 { bytes in body(bytes, sel, callback, context, &handle) }
         }
         defer { mrk_preview_free(handle) }
         guard status == MRK_STATUS_OK, let handle else { throw PreviewError(status: status) }
@@ -188,19 +199,116 @@ public enum MarkrightCore {
         let active: ActiveUnit? = raw.present == 0 ? nil : ActiveKind(rawValue: raw.kind).map {
             ActiveUnit(range: NSRange(location: Int(raw.start), length: Int(raw.end - raw.start)), kind: $0)
         }
-        let count = mrk_preview_count(handle)
-        var decorations: [PreviewDecoration] = []
-        decorations.reserveCapacity(count)
-        if count > 0, let base = mrk_preview_decorations(handle) {
-            for item in UnsafeBufferPointer(start: base, count: count) {
-                guard let role = PreviewRole(code: item.role, level: item.level), item.end >= item.start else {
-                    throw .internalError
-                }
-                decorations.append(PreviewDecoration(
-                    range: NSRange(location: Int(item.start), length: Int(item.end - item.start)), role: role))
+        let decorations = try read(mrk_preview_decorations(handle), count: mrk_preview_count(handle))
+        let preview = LivePreview(mode: mode, active: active, decorations: decorations)
+        let full = mrk_preview_is_full(handle)
+        var ranges: [NSRange] = []
+        let rangeCount = mrk_preview_range_count(handle)
+        if rangeCount > 0, let base = mrk_preview_ranges(handle) {
+            for r in UnsafeBufferPointer(start: base, count: rangeCount) {
+                guard r.end >= r.start else { throw .internalError }
+                ranges.append(NSRange(location: Int(r.start), length: Int(r.end - r.start)))
             }
         }
-        return LivePreview(mode: mode, active: active, decorations: decorations)
+        let changed = full
+            ? decorations : try read(mrk_preview_changed(handle), count: mrk_preview_changed_count(handle))
+        return (preview, PreviewRestyle(ranges: ranges, changed: changed, isFull: full))
+    }
+
+    /// A UTF-16 range as the core's half-open `UInt32` bounds.
+    static func units(_ range: NSRange) -> (UInt32, UInt32)? {
+        guard range.location != NSNotFound, range.location >= 0, range.length >= 0,
+              range.location <= Int(UInt32.max) - range.length
+        else { return nil }
+        return (UInt32(range.location), UInt32(range.location + range.length))
+    }
+
+    private static func read(
+        _ base: UnsafePointer<MrkDecoration>?, count: Int
+    ) throws(PreviewError) -> [PreviewDecoration] {
+        var out: [PreviewDecoration] = []
+        guard count > 0, let base else { return out }
+        out.reserveCapacity(count)
+        for item in UnsafeBufferPointer(start: base, count: count) {
+            guard let role = PreviewRole(code: item.role, level: item.level), item.end >= item.start else {
+                throw .internalError
+            }
+            out.append(PreviewDecoration(
+                range: NSRange(location: Int(item.start), length: Int(item.end - item.start)), role: role))
+        }
+        return out
+    }
+}
+
+/// What a host must restyle after a session update (ABI 2, MRK-69).
+///
+/// Attributes outside `ranges` are still right: they moved with their
+/// characters. For each range, reset it to the base style and apply the
+/// `changed` decorations clipped to it. `changed` holds every decoration
+/// that overlaps a range, in projection order.
+public struct PreviewRestyle: Equatable, Sendable {
+    public let ranges: [NSRange]
+    public let changed: [PreviewDecoration]
+    /// True when `ranges` is the whole source: apply the full preview.
+    public let isFull: Bool
+
+    public init(ranges: [NSRange], changed: [PreviewDecoration], isFull: Bool) {
+        self.ranges = ranges
+        self.changed = changed
+        self.isFull = isFull
+    }
+}
+
+/// One live-preview session per text view (ABI 2, MRK-69). It keeps the
+/// last result, so each update parses once and reports only the ranges
+/// whose display changed. Use it from one thread. After an error the
+/// session resets, and the next update is full.
+public final class LivePreviewSession {
+    private let handle: OpaquePointer?
+
+    public init() { handle = mrk_session_new() }
+
+    deinit { mrk_session_free(handle) }
+
+    /// Forget the last result. The next update is full.
+    public func reset() { mrk_session_reset(handle) }
+
+    /// Project `source` and report what changed since the last update.
+    /// `edited` is the range the host saw change since then, in UTF-16
+    /// units of `source` (for example `NSTextStorage.editedRange`); it
+    /// widens the restyle where the host reset attributes. Pass nil when
+    /// unknown.
+    public func update(
+        source: String,
+        kind: DocumentKind,
+        mode: PreviewMode,
+        selection: NSRange,
+        edited: NSRange? = nil,
+        shouldCancel: (() -> Bool)? = nil
+    ) throws(PreviewError) -> (preview: LivePreview, restyle: PreviewRestyle) {
+        guard let handle else { throw .internalError }
+        // `MRK_NO_EDIT` (UInt32.max) in both bounds means no hint.
+        var edit = (UInt32.max, UInt32.max)
+        do throws(PreviewError) {
+            if let edited {
+                guard let units = MarkrightCore.units(edited), units.1 < UInt32.max else {
+                    throw PreviewError.invalidArgument
+                }
+                edit = units
+            }
+            return try MarkrightCore.call(
+                source: source, mode: mode, selection: selection, shouldCancel: shouldCancel
+            ) { bytes, sel, callback, context, out in
+                mrk_session_update(
+                    handle, bytes.baseAddress, bytes.count, kind.rawValue, mode.rawValue,
+                    sel.0, sel.1, edit.0, edit.1, callback, context, &out)
+            }
+        } catch {
+            // The host falls back to a full restyle, so the next update
+            // must be full too. The core resets on its own errors.
+            reset()
+            throw error
+        }
     }
 }
 

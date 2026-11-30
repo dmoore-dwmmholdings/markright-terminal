@@ -44,7 +44,7 @@ pub enum Mode {
 }
 
 /// What a decoration means. A native editor maps roles to attributes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
     /// Delimiter bytes (for example `**`, `[`, `](url)`, `# `) that the
     /// preview hides. Checked before it is emitted.
@@ -202,7 +202,6 @@ pub fn live_preview(
             limit: options.parse.max_bytes,
         });
     }
-    let index = LineIndex::new(source);
     let sel = byte_selection(source, selection)?;
     if options.mode == Mode::Source {
         return Ok(LivePreview {
@@ -211,13 +210,18 @@ pub fn live_preview(
             decorations: vec![],
         });
     }
-    // Extensions (include, snippet, data, table, script) come from the
-    // production recognizer, so the preview never disagrees with it.
-    let doc = Document::parse_cancellable(source, kind, options.parse, should_cancel)?;
+    // One parse per request (MRK-69). Extensions (include, snippet, data,
+    // table, script) come from the production recognizer, run on the same
+    // tree, so the preview never disagrees with it.
     let arena = comrak::Arena::new();
     let root =
         comrak::try_parse_document(&arena, source, &crate::baseline_options(), should_cancel)
             .map_err(|_| PreviewError::Cancelled)?;
+    let doc = Document::from_root(source, kind, options.parse, root);
+    if should_cancel() {
+        return Err(PreviewError::Cancelled);
+    }
+    let index = LineIndex::new(source);
 
     let mut p = Projector {
         source,
@@ -281,6 +285,24 @@ struct Unit {
     kind: ActiveKind,
 }
 
+/// Is `(s, e)` inside one of `intervals`? `intervals` is sorted by start and
+/// `reach[i]` is the largest end among `intervals[..=i]`.
+fn contained(intervals: &[(usize, usize)], reach: &[usize], (s, e): (usize, usize)) -> bool {
+    let i = intervals.partition_point(|&(a, _)| a <= s);
+    i > 0 && reach[i - 1] >= e
+}
+
+fn reach_of(intervals: &[(usize, usize)]) -> Vec<usize> {
+    let mut m = 0;
+    intervals
+        .iter()
+        .map(|&(_, b)| {
+            m = m.max(b);
+            m
+        })
+        .collect()
+}
+
 struct Projector<'s, 'i> {
     source: &'s str,
     index: &'i LineIndex,
@@ -289,6 +311,10 @@ struct Projector<'s, 'i> {
 }
 
 impl<'s> Projector<'s, '_> {
+    fn span(&self, start: usize, end: usize) -> Span {
+        self.index.span(self.source, start, end)
+    }
+
     fn range<'a>(&self, node: &'a AstNode<'a>) -> Option<(usize, usize)> {
         self.index
             .byte_range(self.source, node.data.borrow().sourcepos)
@@ -419,17 +445,15 @@ impl<'s> Projector<'s, '_> {
             end = self.line_end(end.max(start));
         }
         ActiveUnit {
-            span: self.index.span(self.source, start, end),
+            span: self.span(start, end),
             kind,
         }
     }
 
     fn push(&mut self, s: usize, e: usize, role: Role) {
         if e > s {
-            self.out.push(Decoration {
-                span: self.index.span(self.source, s, e),
-                role,
-            });
+            let span = self.span(s, e);
+            self.out.push(Decoration { span, role });
         }
     }
 
@@ -509,8 +533,9 @@ impl<'s> Projector<'s, '_> {
                 }
             }
         }
-        let in_directive =
-            |(s, e): (usize, usize)| directive.iter().any(|&(a, b)| s >= a && e <= b);
+        directive.sort_unstable();
+        let directive_reach = reach_of(&directive);
+        let in_directive = |r: (usize, usize)| contained(&directive, &directive_reach, r);
 
         for (n, node) in root.descendants().enumerate() {
             if n % 1024 == 0 && should_cancel() {
@@ -526,8 +551,8 @@ impl<'s> Projector<'s, '_> {
             if !outside(r) || in_directive(r) {
                 continue;
             }
-            let value = node.data.borrow().value.clone();
-            match value {
+            let data = node.data.borrow();
+            match &data.value {
                 NodeValue::Emph => {
                     if let Some(c) = self.children_range(node) {
                         let d =
@@ -648,17 +673,17 @@ impl<'s> Projector<'s, '_> {
         }
         // A role inside a table or code block would double-style literal
         // source; tables and code stay literal in this version.
-        let literal: Vec<(usize, usize)> = self
+        let mut literal: Vec<(usize, usize)> = self
             .out
             .iter()
             .filter(|d| matches!(d.role, Role::Table | Role::CodeBlock))
             .map(|d| (d.span.start, d.span.end))
             .collect();
+        literal.sort_unstable();
+        let literal_reach = reach_of(&literal);
         self.out.retain(|d| {
             matches!(d.role, Role::Table | Role::CodeBlock | Role::FenceMarker)
-                || !literal
-                    .iter()
-                    .any(|&(a, b)| d.span.start >= a && d.span.end <= b)
+                || !contained(&literal, &literal_reach, (d.span.start, d.span.end))
         });
         if self.out.len() > limit {
             return Err(PreviewError::TooManyDecorations { limit });
@@ -676,6 +701,256 @@ fn rank(k: ActiveKind) -> u8 {
         ActiveKind::Table => 4,
         ActiveKind::CodeBlock => 5,
         ActiveKind::Directive => 6,
+    }
+}
+
+/// What a host must restyle after a session update (MRK-69).
+///
+/// The host keeps the attributes it applied last time. Text storage moves
+/// those attributes with the characters when text is edited. Outside
+/// `ranges`, the moved attributes already match the new projection, so
+/// the host resets and restyles only inside `ranges`, using `changed`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Restyle {
+    /// Sorted, disjoint, non-empty UTF-16 ranges of the new source.
+    pub ranges: Vec<(usize, usize)>,
+    /// The decorations of the new projection that overlap `ranges`, in
+    /// projection order. Apply them clipped to each range.
+    pub changed: Vec<Decoration>,
+    /// True when `ranges` is the whole source (first update, mode or kind
+    /// change, or after `reset`).
+    pub full: bool,
+}
+
+/// An edit the host saw, in UTF-16 units of the new source: the characters
+/// in `start..end` are new or replaced. Text storage may reset attributes
+/// over a wider range than the characters that differ (for example when a
+/// host replaces the whole string), so a hint widens the restyle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditHint {
+    pub start: usize,
+    pub end: usize,
+}
+
+struct Applied {
+    source: String,
+    utf16_len: usize,
+    kind: DocumentKind,
+    mode: Mode,
+    decorations: Vec<Decoration>,
+}
+
+/// Keeps the last projection so the next request can report only what
+/// changed. One parse per update. An error resets the session, so the next
+/// update after an error is a full restyle.
+#[derive(Default)]
+pub struct PreviewSession {
+    applied: Option<Applied>,
+}
+
+impl PreviewSession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forget the last projection. The next update is a full restyle. Call
+    /// it when the host changed attributes itself.
+    pub fn reset(&mut self) {
+        self.applied = None;
+    }
+
+    pub fn update(
+        &mut self,
+        source: &str,
+        kind: DocumentKind,
+        selection: (usize, usize),
+        options: PreviewOptions,
+        hint: Option<EditHint>,
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<(LivePreview, Restyle), PreviewError> {
+        let previous = self.applied.take();
+        let preview = live_preview(source, kind, selection, options, should_cancel)?;
+        let utf16_len = utf16_len(source);
+        let restyle = match previous {
+            Some(old) if old.kind == kind && old.mode == options.mode => {
+                incremental(&old, source, utf16_len, hint, &preview.decorations)
+            }
+            _ => Restyle {
+                ranges: if utf16_len > 0 {
+                    vec![(0, utf16_len)]
+                } else {
+                    vec![]
+                },
+                changed: preview.decorations.clone(),
+                full: true,
+            },
+        };
+        self.applied = Some(Applied {
+            source: source.to_owned(),
+            utf16_len,
+            kind,
+            mode: options.mode,
+            decorations: preview.decorations.clone(),
+        });
+        Ok((preview, restyle))
+    }
+}
+
+/// The edit between two sources as (start, old end, new end) in UTF-16.
+///
+/// Start from the longest common prefix and suffix. When the edit is a
+/// pure insertion or deletion inside a run of repeated text (typing `a` in
+/// `aa`), the text alone cannot tell where it happened, and text storage
+/// moved attributes by the real position. So the edit slides over every
+/// position that gives the same text, and the result covers all of them.
+fn edit_between(old: &Applied, new: &str, new_len16: usize) -> (usize, usize, usize) {
+    let (a, b) = (old.source.as_bytes(), new.as_bytes());
+    let mut p = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let max_s = a.len().min(b.len()) - p;
+    let s = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(max_s)
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (old_end, mut new_end) = (a.len() - s, b.len() - s);
+    // Pure insertion (`b` has extra bytes) or deletion (`a` has them).
+    let (longer, k) = if old_end == p {
+        (Some(b), new_end - p)
+    } else if new_end == p {
+        (Some(a), old_end - p)
+    } else {
+        (None, 0)
+    };
+    if let Some(t) = longer.filter(|_| k > 0) {
+        let mut left = 0;
+        while p > left && t[p - left - 1] == t[p - left - 1 + k] {
+            left += 1;
+        }
+        let end = p + k;
+        let mut right = 0;
+        while end + right < t.len() && t[end + right] == t[end + right - k] {
+            right += 1;
+        }
+        p -= left;
+        new_end += right;
+    }
+    // Widen to char boundaries. Bytes before `p` and after the ends are
+    // shared, so a boundary in one source is a boundary in the other.
+    while !new.is_char_boundary(p) {
+        p -= 1;
+    }
+    while !new.is_char_boundary(new_end) {
+        new_end += 1;
+    }
+    let p16 = utf16_offset(new, p).unwrap_or(0);
+    let s16 = new[new_end..].encode_utf16().count();
+    (p16, old.utf16_len - s16, new_len16 - s16)
+}
+
+fn incremental(
+    old: &Applied,
+    source: &str,
+    len16: usize,
+    hint: Option<EditHint>,
+    decorations: &[Decoration],
+) -> Restyle {
+    let (mut p, mut old_end, mut new_end) = edit_between(old, source, len16);
+    if let Some(h) = hint {
+        // Widen the edit to the hint. A shorter common prefix or suffix is
+        // still common, so the widened edit stays consistent.
+        let (hs, he) = (h.start.min(len16), h.end.min(len16));
+        if hs <= he {
+            let suffix = len16 - new_end;
+            let suffix = suffix.min(len16 - he);
+            p = p.min(hs);
+            new_end = len16 - suffix;
+            old_end = old.utf16_len - suffix;
+        }
+    }
+    let delta = |x: usize| x + new_end - old_end;
+    // Where an old range sits now. Characters inside the edit are new and
+    // restyled anyway, so ends inside it map to the edit's bounds.
+    let map = |(a, b): (usize, usize)| {
+        let a = if a < p {
+            a
+        } else if a >= old_end {
+            delta(a)
+        } else {
+            p
+        };
+        let b = if b <= p {
+            b
+        } else if b >= old_end {
+            delta(b)
+        } else {
+            new_end
+        };
+        (a, b.max(a))
+    };
+    let key = |d: &Decoration| (d.span.utf16_start, d.span.utf16_end, d.role);
+    let mut before: Vec<(usize, usize, Role)> = old
+        .decorations
+        .iter()
+        .map(|d| {
+            let (a, b) = map((d.span.utf16_start, d.span.utf16_end));
+            (a, b, d.role)
+        })
+        .collect();
+    let mut after: Vec<(usize, usize, Role)> = decorations.iter().map(key).collect();
+    before.sort_unstable();
+    after.sort_unstable();
+    // Ranges whose set of covering decorations may differ.
+    let mut dirty: Vec<(usize, usize)> = vec![];
+    if new_end > p {
+        dirty.push((p, new_end));
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < before.len() || j < after.len() {
+        match (before.get(i), after.get(j)) {
+            (Some(x), Some(y)) if x == y => {
+                i += 1;
+                j += 1;
+            }
+            (Some(x), Some(y)) if x < y => {
+                dirty.push((x.0, x.1));
+                i += 1;
+            }
+            (Some(_), Some(y)) | (None, Some(y)) => {
+                dirty.push((y.0, y.1));
+                j += 1;
+            }
+            (Some(x), None) => {
+                dirty.push((x.0, x.1));
+                i += 1;
+            }
+            (None, None) => break,
+        }
+    }
+    dirty.retain(|&(a, b)| b > a);
+    dirty.sort_unstable();
+    let mut ranges: Vec<(usize, usize)> = vec![];
+    for (a, b) in dirty {
+        match ranges.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => ranges.push((a, b.min(len16))),
+        }
+    }
+    let changed = decorations
+        .iter()
+        .filter(|d| {
+            let (a, b) = (d.span.utf16_start, d.span.utf16_end);
+            let k = ranges.partition_point(|r| r.1 <= a);
+            ranges.get(k).is_some_and(|r| r.0 < b)
+        })
+        .copied()
+        .collect();
+    let full = ranges == [(0, len16)];
+    Restyle {
+        ranges,
+        changed,
+        full,
     }
 }
 

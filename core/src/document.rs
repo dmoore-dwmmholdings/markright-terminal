@@ -138,11 +138,24 @@ impl Document {
                 limit: options.max_bytes,
             });
         }
-        let profile = detect_profile(source, kind);
         let arena = comrak::Arena::new();
         let root =
             comrak::try_parse_document(&arena, source, &crate::baseline_options(), should_cancel)
                 .map_err(|_| ParseError::Cancelled)?;
+        Ok(Self::from_root(source, kind, options, root))
+    }
+
+    /// Build a document from a Comrak tree that was parsed from `source`
+    /// with `baseline_options()`. The live preview (MRK-69) parses once and
+    /// shares the tree with this step, so both always see the same parse.
+    /// The caller checks `max_bytes` first.
+    pub(crate) fn from_root<'a>(
+        source: &str,
+        kind: DocumentKind,
+        options: ParseOptions,
+        root: &'a AstNode<'a>,
+    ) -> Self {
+        let profile = detect_profile(source, kind);
         let mut diagnostics = profile.diagnostics.clone();
         let mut extensions = Vec::new();
         let mut data = Vec::new();
@@ -175,14 +188,14 @@ impl Document {
             diagnostics.extend(data_errors.iter().map(DataError::diagnostic));
         }
         diagnostics.sort_by_key(|d| d.span.start);
-        Ok(Document {
+        Document {
             source: source.to_owned(),
             profile,
             extensions,
             diagnostics,
             data,
             data_errors,
-        })
+        }
     }
 
     pub fn source(&self) -> &str {
@@ -295,7 +308,11 @@ struct Recognizer<'s> {
     extensions: Vec<Extension>,
     diagnostics: Vec<Diagnostic>,
     /// Inline ranges that own their bytes: code spans, raw HTML, links, images.
+    /// Sorted by start once collected.
     owned: Vec<(usize, usize)>,
+    /// `owned_reach[i]` is the largest end among `owned[..=i]`, so "is this
+    /// offset inside an owned range" is a binary search, not a scan (MRK-69).
+    owned_reach: Vec<usize>,
     /// Byte ranges of lines handled as block directives.
     directive_lines: Vec<(usize, usize)>,
     ids: HashMap<String, usize>,
@@ -310,6 +327,7 @@ impl<'s> Recognizer<'s> {
             extensions: vec![],
             diagnostics: vec![],
             owned: vec![],
+            owned_reach: vec![],
             directive_lines: vec![],
             ids: HashMap::new(),
             snippet: None,
@@ -373,6 +391,16 @@ impl<'s> Recognizer<'s> {
                 self.owned.push(r);
             }
         }
+        self.owned.sort_unstable();
+        let mut reach = 0;
+        self.owned_reach = self
+            .owned
+            .iter()
+            .map(|&(_, b)| {
+                reach = reach.max(b);
+                reach
+            })
+            .collect();
         for node in root.children() {
             let value = node.data.borrow().value.clone();
             match value {
@@ -519,7 +547,7 @@ impl<'s> Recognizer<'s> {
             };
             let cs = ls + bom;
             // Column zero only, and not inside a multi-line code span, link or HTML.
-            if cs < start || self.owned.iter().any(|&(a, b)| a < cs && cs < b) {
+            if cs < start || self.owned_strictly_inside(cs) {
                 continue;
             }
             let text = &self.source[cs..le];
@@ -635,6 +663,18 @@ impl<'s> Recognizer<'s> {
         }
     }
 
+    /// Same as `owned.iter().any(|&(a, b)| a < at && at < b)`.
+    fn owned_strictly_inside(&self, at: usize) -> bool {
+        let i = self.owned.partition_point(|&(a, _)| a < at);
+        i > 0 && self.owned_reach[i - 1] > at
+    }
+
+    /// Same as `owned.iter().any(|&(a, b)| a <= at && at < b)`.
+    fn owned_covers(&self, at: usize) -> bool {
+        let i = self.owned.partition_point(|&(a, _)| a <= at);
+        i > 0 && self.owned_reach[i - 1] > at
+    }
+
     fn inline_extensions(&mut self, start: usize, end: usize) {
         let bytes = self.source.as_bytes();
         let mut i = start;
@@ -653,7 +693,7 @@ impl<'s> Recognizer<'s> {
             if backslashes % 2 == 1
                 || (at > start && bytes[at - 1] == b':')
                 || self.directive_lines.iter().any(|&(a, b)| a <= at && at < b)
-                || self.owned.iter().any(|&(a, b)| a <= at && at < b)
+                || self.owned_covers(at)
             {
                 continue;
             }

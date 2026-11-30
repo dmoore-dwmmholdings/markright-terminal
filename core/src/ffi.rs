@@ -13,14 +13,19 @@
 //! - Cancellation: the optional callback is polled during parsing and
 //!   projection. Returning true stops the call with `MRK_STATUS_CANCELLED`.
 //! - Offsets are zero-based, half-open UTF-16 code units.
+//! - Version 2 (MRK-69) adds sessions. A session keeps the last projection
+//!   and reports the ranges a host must restyle. Each request parses once.
 
-use crate::live_preview::{ActiveKind, Mode, PreviewError, PreviewOptions, Role, live_preview};
+use crate::live_preview::{
+    ActiveKind, Decoration, EditHint, LivePreview, Mode, PreviewError, PreviewOptions,
+    PreviewSession, Restyle, Role, live_preview,
+};
 use crate::profile::DocumentKind;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Bump on any change to the types or functions below.
-pub const MRK_ABI_VERSION: u32 = 1;
+pub const MRK_ABI_VERSION: u32 = 2;
 
 pub const MRK_STATUS_OK: i32 = 0;
 pub const MRK_STATUS_INVALID_ARGUMENT: i32 = 1;
@@ -29,6 +34,9 @@ pub const MRK_STATUS_CANCELLED: i32 = 3;
 pub const MRK_STATUS_INVALID_SELECTION: i32 = 4;
 pub const MRK_STATUS_TOO_MANY_DECORATIONS: i32 = 5;
 pub const MRK_STATUS_INTERNAL: i32 = 6;
+
+/// `edit_start` value for "no edit hint".
+pub const MRK_NO_EDIT: u32 = u32::MAX;
 
 /// One decoration in UTF-16 units. `role` uses the `MRK_ROLE_*` values;
 /// `level` is the heading level for `MRK_ROLE_HEADING`, else 0.
@@ -52,10 +60,29 @@ pub struct MrkActive {
     pub end: u32,
 }
 
+/// A half-open UTF-16 range.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MrkRange {
+    pub start: u32,
+    pub end: u32,
+}
+
 /// Opaque result.
 pub struct MrkPreview {
     active: MrkActive,
     decorations: Vec<MrkDecoration>,
+    /// Ranges to restyle. The whole source for a stateless request.
+    ranges: Vec<MrkRange>,
+    /// Decorations overlapping `ranges`. `None` means all decorations.
+    changed: Option<Vec<MrkDecoration>>,
+    full: bool,
+}
+
+/// Opaque session (ABI 2). Not thread-safe: use one session from one
+/// thread at a time.
+pub struct MrkSession {
+    inner: PreviewSession,
 }
 
 pub type MrkCancelFn = Option<unsafe extern "C" fn(context: *mut c_void) -> bool>;
@@ -112,7 +139,155 @@ pub extern "C" fn mrk_status_message(status: i32) -> *const u8 {
     s.as_ptr()
 }
 
-/// Build a live preview.
+/// Checked request arguments.
+struct Request<'a> {
+    text: &'a str,
+    kind: DocumentKind,
+    options: PreviewOptions,
+    selection: (usize, usize),
+}
+
+/// # Safety
+/// `source` must point to `len` readable bytes, or `len` must be 0.
+unsafe fn request<'a>(
+    source: *const u8,
+    len: usize,
+    kind: u32,
+    mode: u32,
+    selection_start: u32,
+    selection_end: u32,
+) -> Result<Request<'a>, i32> {
+    let bytes: &[u8] = if len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller promises `len` readable bytes at `source`.
+        unsafe { std::slice::from_raw_parts(source, len) }
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Err(MRK_STATUS_INVALID_ARGUMENT);
+    };
+    let kind = match kind {
+        0 => DocumentKind::Markdown,
+        1 => DocumentKind::Markright,
+        _ => return Err(MRK_STATUS_INVALID_ARGUMENT),
+    };
+    let mode = match mode {
+        0 => Mode::Source,
+        1 => Mode::Live,
+        2 => Mode::Reading,
+        _ => return Err(MRK_STATUS_INVALID_ARGUMENT),
+    };
+    Ok(Request {
+        text,
+        kind,
+        options: PreviewOptions {
+            mode,
+            ..PreviewOptions::default()
+        },
+        selection: (selection_start as usize, selection_end as usize),
+    })
+}
+
+fn status_of(e: PreviewError) -> i32 {
+    match e {
+        PreviewError::TooLarge { .. } => MRK_STATUS_TOO_LARGE,
+        PreviewError::Cancelled => MRK_STATUS_CANCELLED,
+        PreviewError::InvalidSelection { .. } => MRK_STATUS_INVALID_SELECTION,
+        PreviewError::TooManyDecorations { .. } => MRK_STATUS_TOO_MANY_DECORATIONS,
+    }
+}
+
+fn to32(v: usize) -> Result<u32, i32> {
+    u32::try_from(v).map_err(|_| MRK_STATUS_TOO_LARGE)
+}
+
+fn convert(list: &[Decoration]) -> Result<Vec<MrkDecoration>, i32> {
+    let mut out = Vec::with_capacity(list.len());
+    for d in list {
+        let (role, level) = role_code(d.role);
+        out.push(MrkDecoration {
+            start: to32(d.span.utf16_start)?,
+            end: to32(d.span.utf16_end)?,
+            role,
+            level,
+        });
+    }
+    Ok(out)
+}
+
+fn result(
+    preview: &LivePreview,
+    restyle: Option<&Restyle>,
+    len16: usize,
+) -> Result<Box<MrkPreview>, i32> {
+    let active = match preview.active {
+        Some(a) => MrkActive {
+            present: 1,
+            kind: active_code(a.kind),
+            start: to32(a.span.utf16_start)?,
+            end: to32(a.span.utf16_end)?,
+        },
+        None => MrkActive::default(),
+    };
+    let decorations = convert(&preview.decorations)?;
+    let (ranges, changed, full) = match restyle {
+        Some(r) => {
+            let mut ranges = Vec::with_capacity(r.ranges.len());
+            for &(a, b) in &r.ranges {
+                ranges.push(MrkRange {
+                    start: to32(a)?,
+                    end: to32(b)?,
+                });
+            }
+            let changed = if r.full {
+                None
+            } else {
+                Some(convert(&r.changed)?)
+            };
+            (ranges, changed, r.full)
+        }
+        None => {
+            let all = if len16 > 0 {
+                vec![MrkRange {
+                    start: 0,
+                    end: to32(len16)?,
+                }]
+            } else {
+                vec![]
+            };
+            (all, None, true)
+        }
+    };
+    Ok(Box::new(MrkPreview {
+        active,
+        decorations,
+        ranges,
+        changed,
+        full,
+    }))
+}
+
+/// Run `body` without unwinding and write its result to `out`.
+///
+/// # Safety
+/// `out` must be a valid pointer to write to.
+unsafe fn deliver(
+    out: *mut *mut MrkPreview,
+    body: impl FnOnce() -> Result<Box<MrkPreview>, i32>,
+) -> i32 {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(Ok(p)) => {
+            // SAFETY: the caller checked `out` is non-null and writable.
+            unsafe { *out = Box::into_raw(p) };
+            MRK_STATUS_OK
+        }
+        Ok(Err(code)) => code,
+        Err(_) => MRK_STATUS_INTERNAL,
+    }
+}
+
+/// Build a live preview without a session. The result's restyle ranges
+/// cover the whole source.
 ///
 /// `kind`: 0 Markdown, 1 Markright. `mode`: 0 source, 1 live, 2 reading.
 ///
@@ -140,89 +315,133 @@ pub unsafe extern "C" fn mrk_live_preview(
     if source.is_null() && len != 0 {
         return MRK_STATUS_INVALID_ARGUMENT;
     }
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        let bytes: &[u8] = if len == 0 {
-            &[]
-        } else {
-            // SAFETY: the caller promises `len` readable bytes at `source`.
-            unsafe { std::slice::from_raw_parts(source, len) }
-        };
-        let Ok(text) = std::str::from_utf8(bytes) else {
-            return Err(MRK_STATUS_INVALID_ARGUMENT);
-        };
-        let kind = match kind {
-            0 => DocumentKind::Markdown,
-            1 => DocumentKind::Markright,
-            _ => return Err(MRK_STATUS_INVALID_ARGUMENT),
-        };
-        let mode = match mode {
-            0 => Mode::Source,
-            1 => Mode::Live,
-            2 => Mode::Reading,
-            _ => return Err(MRK_STATUS_INVALID_ARGUMENT),
-        };
-        let should_cancel = || match cancel {
-            // SAFETY: the caller promises the callback is safe with context.
-            Some(f) => unsafe { f(context) },
-            None => false,
-        };
-        let options = PreviewOptions {
-            mode,
-            ..PreviewOptions::default()
-        };
-        let preview = live_preview(
-            text,
-            kind,
-            (selection_start as usize, selection_end as usize),
-            options,
-            &should_cancel,
-        )
-        .map_err(|e| match e {
-            PreviewError::TooLarge { .. } => MRK_STATUS_TOO_LARGE,
-            PreviewError::Cancelled => MRK_STATUS_CANCELLED,
-            PreviewError::InvalidSelection { .. } => MRK_STATUS_INVALID_SELECTION,
-            PreviewError::TooManyDecorations { .. } => MRK_STATUS_TOO_MANY_DECORATIONS,
-        })?;
-        let to32 = |v: usize| u32::try_from(v).map_err(|_| MRK_STATUS_TOO_LARGE);
-        let active = match preview.active {
-            Some(a) => MrkActive {
-                present: 1,
-                kind: active_code(a.kind),
-                start: to32(a.span.utf16_start)?,
-                end: to32(a.span.utf16_end)?,
-            },
-            None => MrkActive::default(),
-        };
-        let mut decorations = Vec::with_capacity(preview.decorations.len());
-        for d in &preview.decorations {
-            let (role, level) = role_code(d.role);
-            decorations.push(MrkDecoration {
-                start: to32(d.span.utf16_start)?,
-                end: to32(d.span.utf16_end)?,
-                role,
-                level,
-            });
-        }
-        Ok(Box::new(MrkPreview {
-            active,
-            decorations,
-        }))
-    }));
-    match result {
-        Ok(Ok(p)) => {
-            // SAFETY: checked non-null above.
-            unsafe { *out = Box::into_raw(p) };
-            MRK_STATUS_OK
-        }
-        Ok(Err(code)) => code,
-        Err(_) => MRK_STATUS_INTERNAL,
+    let should_cancel = || match cancel {
+        // SAFETY: the caller promises the callback is safe with context.
+        Some(f) => unsafe { f(context) },
+        None => false,
+    };
+    // SAFETY: `out` checked above; `source` per the caller contract.
+    unsafe {
+        deliver(out, || {
+            let r = request(source, len, kind, mode, selection_start, selection_end)?;
+            let preview = live_preview(r.text, r.kind, r.selection, r.options, &should_cancel)
+                .map_err(status_of)?;
+            result(&preview, None, crate::live_preview::utf16_len(r.text))
+        })
     }
+}
+
+/// A new session. Free it with `mrk_session_free`. Null only if the
+/// allocation failed in a way that could be caught.
+#[unsafe(no_mangle)]
+pub extern "C" fn mrk_session_new() -> *mut MrkSession {
+    catch_unwind(|| {
+        Box::into_raw(Box::new(MrkSession {
+            inner: PreviewSession::new(),
+        }))
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// Forget the last projection, so the next update is a full restyle.
+/// Null is ignored.
+///
+/// # Safety
+/// `session` must be null or a live session not used on another thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_session_reset(session: *mut MrkSession) {
+    // SAFETY: caller contract.
+    if let Some(s) = unsafe { session.as_mut() } {
+        s.inner.reset();
+    }
+}
+
+/// Free a session. Null is ignored. Results it returned stay valid.
+///
+/// # Safety
+/// `session` must be null or a session from `mrk_session_new` not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_session_free(session: *mut MrkSession) {
+    if !session.is_null() {
+        // SAFETY: caller contract; the pointer came from Box::into_raw.
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(session) })));
+    }
+}
+
+/// Project `source` and report what changed since the session's last
+/// successful update. One parse per call.
+///
+/// `edit_start`/`edit_end`: the UTF-16 range of the new source whose
+/// characters the host's text storage replaced since the last update, or
+/// `MRK_NO_EDIT` for both. The core always finds the differing characters
+/// itself; the hint only widens the restyle (for example when a host
+/// replaced the whole string with similar text). On an error the session
+/// resets and `*out` is null.
+///
+/// # Safety
+/// As `mrk_live_preview`, and `session` must be a live session not used on
+/// another thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_session_update(
+    session: *mut MrkSession,
+    source: *const u8,
+    len: usize,
+    kind: u32,
+    mode: u32,
+    selection_start: u32,
+    selection_end: u32,
+    edit_start: u32,
+    edit_end: u32,
+    cancel: MrkCancelFn,
+    context: *mut c_void,
+    out: *mut *mut MrkPreview,
+) -> i32 {
+    if out.is_null() {
+        return MRK_STATUS_INVALID_ARGUMENT;
+    }
+    // SAFETY: `out` is non-null and the caller promises it is writable.
+    unsafe { *out = std::ptr::null_mut() };
+    if session.is_null() || (source.is_null() && len != 0) {
+        return MRK_STATUS_INVALID_ARGUMENT;
+    }
+    let hint = match (edit_start, edit_end) {
+        (MRK_NO_EDIT, MRK_NO_EDIT) => None,
+        (s, e) if s <= e && e != MRK_NO_EDIT => Some(EditHint {
+            start: s as usize,
+            end: e as usize,
+        }),
+        _ => return MRK_STATUS_INVALID_ARGUMENT,
+    };
+    let should_cancel = || match cancel {
+        // SAFETY: the caller promises the callback is safe with context.
+        Some(f) => unsafe { f(context) },
+        None => false,
+    };
+    // SAFETY: checked non-null; the caller promises exclusive use.
+    let session = unsafe { &mut *session };
+    // SAFETY: `out` checked above; `source` per the caller contract.
+    let status = unsafe {
+        deliver(out, || {
+            let r = request(source, len, kind, mode, selection_start, selection_end)?;
+            let (preview, restyle) = session
+                .inner
+                .update(r.text, r.kind, r.selection, r.options, hint, &should_cancel)
+                .map_err(status_of)?;
+            result(&preview, Some(&restyle), 0)
+        })
+    };
+    if status != MRK_STATUS_OK {
+        // Fail closed: the host shows plain source, so the next update
+        // must restyle everything.
+        session.inner.reset();
+    }
+    status
 }
 
 /// The active unit. Returns a zeroed value for a null result.
 ///
 /// # Safety
-/// `preview` must be null or a live result from `mrk_live_preview`.
+/// `preview` must be null or a live result.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mrk_preview_active(preview: *const MrkPreview) -> MrkActive {
     // SAFETY: caller contract.
@@ -232,7 +451,7 @@ pub unsafe extern "C" fn mrk_preview_active(preview: *const MrkPreview) -> MrkAc
 /// Number of decorations. 0 for a null result.
 ///
 /// # Safety
-/// `preview` must be null or a live result from `mrk_live_preview`.
+/// `preview` must be null or a live result.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mrk_preview_count(preview: *const MrkPreview) -> usize {
     // SAFETY: caller contract.
@@ -243,7 +462,7 @@ pub unsafe extern "C" fn mrk_preview_count(preview: *const MrkPreview) -> usize 
 /// freed. Null for a null or empty result.
 ///
 /// # Safety
-/// `preview` must be null or a live result from `mrk_live_preview`.
+/// `preview` must be null or a live result.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mrk_preview_decorations(
     preview: *const MrkPreview,
@@ -255,10 +474,75 @@ pub unsafe extern "C" fn mrk_preview_decorations(
     }
 }
 
+/// Number of restyle ranges. 0 for a null result.
+///
+/// # Safety
+/// `preview` must be null or a live result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_preview_range_count(preview: *const MrkPreview) -> usize {
+    // SAFETY: caller contract.
+    unsafe { preview.as_ref() }.map_or(0, |p| p.ranges.len())
+}
+
+/// Sorted, disjoint UTF-16 ranges the host must reset and restyle. Valid
+/// until the result is freed. Null for a null result or no ranges.
+///
+/// # Safety
+/// `preview` must be null or a live result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_preview_ranges(preview: *const MrkPreview) -> *const MrkRange {
+    // SAFETY: caller contract.
+    match unsafe { preview.as_ref() } {
+        Some(p) if !p.ranges.is_empty() => p.ranges.as_ptr(),
+        _ => std::ptr::null(),
+    }
+}
+
+/// True when the ranges cover the whole source.
+///
+/// # Safety
+/// `preview` must be null or a live result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_preview_is_full(preview: *const MrkPreview) -> bool {
+    // SAFETY: caller contract.
+    unsafe { preview.as_ref() }.is_some_and(|p| p.full)
+}
+
+/// Number of decorations that overlap the restyle ranges.
+///
+/// # Safety
+/// `preview` must be null or a live result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_preview_changed_count(preview: *const MrkPreview) -> usize {
+    // SAFETY: caller contract.
+    unsafe { preview.as_ref() }.map_or(0, |p| p.changed.as_ref().unwrap_or(&p.decorations).len())
+}
+
+/// The decorations that overlap the restyle ranges, in projection order.
+/// Apply each one clipped to the ranges. Null for a null or empty list.
+///
+/// # Safety
+/// `preview` must be null or a live result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mrk_preview_changed(preview: *const MrkPreview) -> *const MrkDecoration {
+    // SAFETY: caller contract.
+    match unsafe { preview.as_ref() } {
+        Some(p) => {
+            let list = p.changed.as_ref().unwrap_or(&p.decorations);
+            if list.is_empty() {
+                std::ptr::null()
+            } else {
+                list.as_ptr()
+            }
+        }
+        None => std::ptr::null(),
+    }
+}
+
 /// Free a result. Null is ignored.
 ///
 /// # Safety
-/// `preview` must be null or a result from `mrk_live_preview` not yet freed.
+/// `preview` must be null or a result not yet freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mrk_preview_free(preview: *mut MrkPreview) {
     if !preview.is_null() {

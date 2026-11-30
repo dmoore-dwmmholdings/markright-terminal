@@ -25,6 +25,48 @@ shipping app.
 - Errors fail closed: the view shows plain source and the text is not
   changed.
 
+## One parse and incremental restyle (MRK-69, ABI 2)
+
+- Each request parses once. The projection reuses the comrak tree that
+  the extension recognizer reads (`Document::from_root`), so the parser's
+  output is unchanged (CommonMark 652/652).
+- Offsets are cheap on large files. `LineIndex` keeps a UTF-16 checkpoint
+  every 64 bytes (none for ASCII). The recognizer and the projection find
+  owned and contained ranges by binary search, not by linear scans.
+- A `PreviewSession` (C: `mrk_session_*`) keeps the last result. On each
+  update it finds the edit (common prefix and suffix, slid over repeated
+  text), maps the old decorations into the new text, and diffs them. It
+  returns the merged UTF-16 ranges to restyle and the decorations that
+  overlap them. A change of kind or mode, a reset or any error gives a
+  full restyle.
+- The host may pass the range it saw edited (`edit_start`, `edit_end`;
+  `MRK_NO_EDIT` for none). It widens the restyle where text storage reset
+  attributes over more than the changed characters, for example when the
+  host replaces the whole string.
+- The stateless `mrk_live_preview` is kept. Its result reports one range,
+  the whole source.
+- Swift: `LivePreviewSession` wraps the session. `LivePreviewStyler.apply(
+  _:restyle:to:)` resets each range to the base style and applies the
+  changed decorations clipped to it; ties in style order keep projection
+  order, so a range apply equals a full apply. The controller owns a
+  session, collects edited ranges from
+  `NSTextStorage.didProcessEditingNotification` (not its own attribute
+  changes), and restyles only the reported ranges. Its public API is the
+  same, plus `invalidate()` for a host that replaces the text storage.
+
+Timing, release build, mean per request while typing 10 characters in the
+middle of the generated fixture (`cargo run --release --example
+live_preview_bench -- <KiB>`). The machine load average was 7 to 38, so
+treat the numbers as rough.
+
+| Fixture | Decorations | Before (origin/main) | After, stateless | After, session | Restyled per key |
+| :- | -: | -: | -: | -: | :- |
+| 64 KiB | 5,867 | 151.07 ms | 2.06 ms | 2.14 ms | 5 of 64,019 units, 0 decorations |
+| 256 KiB | 23,220 | 2,442.22 ms | 8.14 ms | 8.89 ms | 5 of 255,371 units, 0 decorations |
+| 1 MiB | 91,633 | not run | 34.19 ms | 37.54 ms | 5 of 1,021,579 units, 0 decorations |
+
+Before this change, the host also restyled the whole text on each key.
+
 ## Active-block behavior (MRK-R8.AC2)
 
 | Construct | Active unit | Inactive display |
@@ -41,12 +83,12 @@ shipping app.
 
 | Check | Result |
 | :- | :- |
-| `cargo test` (core, all suites; 17 live-preview tests incl. C ABI round trip and header check) | Pass |
+| `cargo test` (core, all suites; 17 live-preview tests incl. C ABI round trip and header check; 8 session tests: incremental equals full over typed, ambiguous, replaced and 1,200 random edits, plus the ABI 2 round trip and header) | Pass |
 | `cargo clippy --all-targets` | Pass, no warnings |
 | XCFramework build (macOS arm64+x86_64, iOS arm64, iOS simulator arm64) | Pass |
-| `swift test` with warnings as errors: 8 bridge tests, 11 NSTextView tests | Pass |
+| `swift test` with warnings as errors: 9 bridge tests, 12 NSTextView tests (incl. incremental equals full restyle) | Pass |
 | iOS simulator `build-for-testing`, warnings as errors | Pass |
-| iOS simulator run (dedicated device by UDID, deleted after): 8 bridge tests, 3 UITextView tests | Pass |
+| iOS simulator run (dedicated device by UDID, deleted after): 8 bridge tests, 3 UITextView tests | Pass (MRK-20 slice; not re-run for MRK-69, build-for-testing only) |
 
 The NSTextView tests drive a real offscreen view through AppKit paths:
 `insertText` keystroke by keystroke for emphasis, links and images (AC1);
@@ -64,8 +106,6 @@ accessibility value and selected range.
 - Windows and Linux (MRK-R8 on all platforms) are not started.
 - Table grid rendering, image loading and include resolution are display
   follow-ups.
-- Each request parses twice (comrak, then the extension recognizer). Large
-  documents need incremental restyle and one parse.
 - MRK-R8 stays open until these gates close.
 
 ## Reproduce
