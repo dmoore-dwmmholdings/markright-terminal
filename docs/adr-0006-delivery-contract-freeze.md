@@ -1,6 +1,6 @@
 # ADR 0006: delivery contracts and dependency gates
 
-Status: **Proposed** (MRK-12, November 29, 2026). This freezes the contracts that implementation issues build against. It is not owner approval, product acceptance, a release or permission to provision paid services. Disegno MRK v3 is the matching proposed version. Owner approval is requested on MRK-12.
+Status: **Accepted** on 2026-11-30 by owner decision on MRK-12 ("Approve as proposed": ADR 0006 and Disegno MRK v3, including the OS floors). This freezes the contracts that implementation issues build against. It is not product acceptance, a release or permission to provision paid services; the open gates below stay open. Disegno MRK v3 is the matching version; its requirements MRK-R14, R15, R16, R17, R19 and R22 are approved.
 
 Inputs: ADR 0001 (grammar, MRK-8), ADR 0002 and its evidence table (editor projection, MRK-9), ADR 0003 (execution, MRK-10), ADR 0004 (sync protocol, MRK-11), ADR 0005 (native declarative fallback, MRK-28 in review). Requirements: MRK-R14, R15, R16, R17, R19, R22 (context: R1-R5, R8, R10-R12, R18, R20, R21).
 
