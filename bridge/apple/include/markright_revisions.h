@@ -49,6 +49,7 @@
 #define MRK_PART_CURRENT_PATH 3
 #define MRK_PART_OTHER_PATH 4
 #define MRK_PART_OTHER_REVISION 5
+#define MRK_PART_CURRENT_REVISION 6
 
 #ifdef __cplusplus
 extern "C" {

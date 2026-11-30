@@ -38,6 +38,8 @@ final class RevisionConflictTests: XCTestCase {
         XCTAssertEqual(c.base, Data(base.utf8))
         XCTAssertEqual(c.otherPath, "notes/plan.md")
         XCTAssertFalse(c.otherRevision.isEmpty)
+        XCTAssertNotEqual(c.currentRevision, c.otherRevision)
+        XCTAssertEqual(try a.revisionContent(c.currentRevision), c.current)
     }
 
     func testResolveKeepsBothOriginalsAndRefusesStaleCompare() throws {

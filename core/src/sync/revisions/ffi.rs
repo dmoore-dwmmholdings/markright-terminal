@@ -52,6 +52,7 @@ pub const MRK_PART_BASE: u32 = 2;
 pub const MRK_PART_CURRENT_PATH: u32 = 3;
 pub const MRK_PART_OTHER_PATH: u32 = 4;
 pub const MRK_PART_OTHER_REVISION: u32 = 5;
+pub const MRK_PART_CURRENT_REVISION: u32 = 6;
 
 /// One device's revision store.
 pub struct MrkReplica {
@@ -606,6 +607,7 @@ pub unsafe extern "C" fn mrk_comparison_part(
         MRK_PART_CURRENT_PATH => Some(c.inner.current_path.as_bytes()),
         MRK_PART_OTHER_PATH => Some(c.inner.other_path.as_bytes()),
         MRK_PART_OTHER_REVISION => Some(c.other_revision.as_bytes()),
+        MRK_PART_CURRENT_REVISION => Some(c.inner.current_revision.as_str().as_bytes()),
         _ => None,
     };
     match slice {

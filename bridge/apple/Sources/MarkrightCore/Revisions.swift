@@ -95,6 +95,9 @@ public struct ConflictComparison: Equatable, Sendable {
     public var index: Int
     public var kind: ConflictKind
     public var current: Data?
+    /// The local revision `current` was read from. It stays recoverable
+    /// after any resolution.
+    public var currentRevision: String
     public var currentPath: String
     public var other: Data?
     public var otherPath: String
@@ -106,13 +109,14 @@ public struct ConflictComparison: Equatable, Sendable {
 
     public init(
         document: String, index: Int, kind: ConflictKind,
-        current: Data?, currentPath: String,
+        current: Data?, currentRevision: String, currentPath: String,
         other: Data?, otherPath: String, otherRevision: String, base: Data?
     ) {
         self.document = document
         self.index = index
         self.kind = kind
         self.current = current
+        self.currentRevision = currentRevision
         self.currentPath = currentPath
         self.other = other
         self.otherPath = otherPath
@@ -259,7 +263,7 @@ public final class RevisionReplica {
         }
         return ConflictComparison(
             document: document, index: index, kind: kind,
-            current: part(MRK_PART_CURRENT), currentPath: text(MRK_PART_CURRENT_PATH),
+            current: part(MRK_PART_CURRENT), currentRevision: text(MRK_PART_CURRENT_REVISION), currentPath: text(MRK_PART_CURRENT_PATH),
             other: part(MRK_PART_OTHER), otherPath: text(MRK_PART_OTHER_PATH),
             otherRevision: text(MRK_PART_OTHER_REVISION), base: part(MRK_PART_BASE)
         )

@@ -29,6 +29,9 @@ pub struct Comparison {
     pub conflict: Conflict,
     /// The document as it is now (the local tip).
     pub current: Option<Vec<u8>>,
+    /// The local tip revision `current` was read from. It stays
+    /// recoverable after any resolution.
+    pub current_revision: RevisionId,
     pub current_path: String,
     /// The other version, as it was written.
     pub other: Option<Vec<u8>>,
@@ -60,6 +63,7 @@ impl Replica {
         Ok(Comparison {
             conflict: conflict.clone(),
             current: self.content(document).map(<[u8]>::to_vec),
+            current_revision: tip.id.clone(),
             current_path: tip.state.path().to_owned(),
             other: self.content_of(&other_revision).map(<[u8]>::to_vec),
             other_path,

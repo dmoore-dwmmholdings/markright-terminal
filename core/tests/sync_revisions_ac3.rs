@@ -90,6 +90,7 @@ fn ac3_compare_shows_both_versions_and_the_base() {
     );
     assert_eq!(cmp.base.as_deref(), Some(BASE.as_bytes()));
     assert_eq!(cmp.other_revision, rev_b);
+    assert_eq!(Some(&cmp.current_revision), a.tip(DOC));
     assert_eq!(cmp.current_path, "notes/plan.md");
     assert_eq!(cmp.other_path, "notes/plan.md");
     assert!(matches!(c, Conflict::Content { ref kept, .. } if *kept == rev_a));
@@ -491,6 +492,8 @@ fn ac3_c_abi_compare_resolve_and_gc() {
         assert_eq!(part(cmp, MRK_PART_OTHER_PATH).unwrap(), b"notes/plan.md");
         assert_eq!(part(cmp, 99), None);
         let other = part(cmp, MRK_PART_OTHER_REVISION).unwrap();
+        let current = part(cmp, MRK_PART_CURRENT_REVISION).unwrap();
+        assert_eq!(current.len(), 32);
         mrk_comparison_free(cmp);
 
         // A stale expected revision changes nothing.
@@ -628,6 +631,10 @@ fn ac3_c_header_matches_the_core() {
         ("MRK_PART_CURRENT_PATH", MRK_PART_CURRENT_PATH as i64),
         ("MRK_PART_OTHER_PATH", MRK_PART_OTHER_PATH as i64),
         ("MRK_PART_OTHER_REVISION", MRK_PART_OTHER_REVISION as i64),
+        (
+            "MRK_PART_CURRENT_REVISION",
+            MRK_PART_CURRENT_REVISION as i64,
+        ),
     ];
     let mut seen = HashSet::new();
     for (name, value) in consts {

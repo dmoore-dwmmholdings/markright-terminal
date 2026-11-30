@@ -431,10 +431,11 @@ private extension CollectionStore {
     try await runSourceOutlineChecks()
     try await runSourcePreviewChecks()
     try await runLivePreviewEditorChecks()
+    try await runConflictCompareChecks()
     try require(!NSApplication.shared.isActive && NSApplication.shared.windows.allSatisfy { !$0.isVisible },
                 "Offscreen checks activated the application or showed a window")
     try require(MacCollectionWorkspaceManager.shared.controller == nil, "Probe opened the real collection root")
-    print("Passed 22 required focused native AppKit check groups; rendered preview observation is reported above (open gate unless it printed PASS). No OS exporter/provider, real keyboard/IME, VoiceOver, full parser/preview, production storage/security or release acceptance claimed.")
+    print("Passed 23 required focused native AppKit check groups; rendered preview observation is reported above (open gate unless it printed PASS). No OS exporter/provider, real keyboard/IME, VoiceOver, full parser/preview, production storage/security or release acceptance claimed.")
 }
 
 @main private enum NativeCollectionChecks {
