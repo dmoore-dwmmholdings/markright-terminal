@@ -73,3 +73,14 @@ The eleven emulator checks and local race model demonstrate scoped invariants on
 ## MRK-31 follow-up
 
 MRK-31 adds device-gated Firestore and Storage rules (`service/firebase/`), envelope v1 with test vectors, content-free logs, limits and a resumable outbox model. See `docs/sync-threat-model.md` for the threat model, metadata leakage, sign-out/removal/deletion behavior and the gates that remain before encrypted sync beta.
+
+## Conflict UI and garbage collection (MRK-76)
+
+MRK-76 covers MRK-R18 AC3 in `core/src/sync/revisions`:
+
+- `compare` returns, for each open conflict, the current and other versions, their revision ids and paths, and the common base (content conflicts). `resolve` (keep current, take other, or merged content) creates a new revision on top of the current one. Neither original is overwritten: the current version is its parent, and the other version stays in the store under its own id. A comparison that no longer matches an open conflict is refused, so a stale view never resolves the wrong versions.
+- `collect_garbage` never collects an unacknowledged revision: one not yet published, or one not an ancestor of the acknowledged head. It always keeps the tip, the acknowledged head, a configurable count of first-parent history, and every version an open conflict names. Parent links of collected revisions are kept, so later collections still see older acknowledged history. `recover` fetches a collected revision back from the remote and verifies its id and blob digests.
+- The C ABI is a separate header, `bridge/apple/include/markright_revisions.h` (`MRK_REV_ABI_VERSION` 1). The Swift bridge (`Revisions.swift`) checks the version and exposes typed errors.
+- The Mac compare/resolve view lives in `spikes/macos-editor/Sources/ConflictCompareView.swift`.
+
+Evidence: `cargo test --test sync_revisions_ac3` (16 tests), the randomized `sync_revisions` model now interleaves GC and checks that pending and unacknowledged revisions survive, `swift test` (RevisionConflictTests), and the native "conflict compare/resolve" check. Remaining: the iOS compare view, and the real transport (MRK-75). No permanent server purge is implemented.
