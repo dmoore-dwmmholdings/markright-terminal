@@ -28,7 +28,7 @@ export function analyze(source, options = {}) {
   if(!profile.enabled)return {source,markdown,nodes:[],diagnostics:profile.diagnostics,formatVersion:profile.version};
   const blocked = [];
   for (const node of markdown.children) {
-    const isExtensionFence = node.type === 'code' && ['markright-data','markright-js'].includes(node.lang);
+    const isExtensionFence = node.type === 'code' && ['markright-data','markright-js','markright-table'].includes(node.lang);
     if (node.type !== 'paragraph' && !isExtensionFence) blocked.push([node.position.start.offset,node.position.end.offset]);
     // Multiline inline constructs own their contents too: a column-zero line
     // inside a link, emphasis, inline-code or HTML span is not a block directive.
