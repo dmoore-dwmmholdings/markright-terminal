@@ -23,6 +23,7 @@ pub mod live_preview;
 mod profile;
 mod source;
 pub mod storage;
+pub mod sync;
 
 pub use data::{
     Cell, Column, ColumnType, DataBlock, DataError, DataErrorKind, DataLimits, DataLookupError,
