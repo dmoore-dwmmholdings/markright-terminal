@@ -95,6 +95,150 @@ pub fn sha256_hex(data: &[u8]) -> String {
 mod tests {
     use super::sha256_hex;
 
+    /// NIST CAVP `SHA256ShortMsg.rsp`, byte-oriented, Len = 8 to 32 bits.
+    #[test]
+    fn nist_cavp_short_messages() {
+        for (msg, want) in [
+            (
+                &[0xd3u8][..],
+                "28969cdfa74a12c82f3bad960b0b000aca2ac329deea5c2328ebc6f2ba9802c1",
+            ),
+            (
+                &[0x11, 0xaf][..],
+                "5ca7133fa735326081558ac312c620eeca9970d1e70a4b95533d956f072d1f98",
+            ),
+            (
+                &[0xb4, 0x19, 0x0e][..],
+                "dff2e73091f6c05e528896c4c831b9448653dc2ff043528f6769437bc7b975c2",
+            ),
+            (
+                &[0x74, 0xba, 0x25, 0x21][..],
+                "b16aa56be3880d18cd41e68384cf1ec8c17680c45a02b1575dc1518923ae8b0e",
+            ),
+        ] {
+            assert_eq!(sha256_hex(msg), want);
+        }
+    }
+
+    /// A deterministic, non-repeating byte pattern (not all one value, so a
+    /// word-order or byte-order slip changes the digest).
+    fn pattern(n: usize) -> Vec<u8> {
+        (0..n).map(|i| ((i * 31 + 7) % 251) as u8).collect()
+    }
+
+    /// Every padding boundary: one block, the 55/56 split where the length
+    /// no longer fits, exact block multiples, and two and three blocks.
+    /// Expected values from an independent implementation (OpenSSL via
+    /// Python `hashlib`).
+    #[test]
+    fn length_boundaries_match_a_reference() {
+        for (n, want) in [
+            (
+                1,
+                "ca358758f6d27e6cf45272937977a748fd88391db679ceda7dc7bf1f005ee879",
+            ),
+            (
+                55,
+                "e40272620990d5f772101e014a0fe168d9ab13215739a04bdcb4b9cadc303c75",
+            ),
+            (
+                56,
+                "5b3154594d65c2a11e797576e2b4ece47f48373d8acfc0ae2cc3b87ca7adaedc",
+            ),
+            (
+                57,
+                "bd73274967a968a1d4353b4096741c1c880d2356d44c63f0e7916c8efe59bccc",
+            ),
+            (
+                63,
+                "2caeed71c024d190f2f9633bdac2b8f283b1cb86dfe7709023ab70f11f747a1b",
+            ),
+            (
+                64,
+                "3483dc12a3fea6618642162f88124ea56e797597a97483d5ba597a42d98aaf6b",
+            ),
+            (
+                65,
+                "3a513663aae909c328f43e2d74265dc5ec35495c99dfde7b8f9dd37f297dfa40",
+            ),
+            (
+                111,
+                "615aead7800ce6fbb9882c9d6c6693dad39942e7b225f070362a388eb5377572",
+            ),
+            (
+                112,
+                "86f5f86c605e58525356b9c2ebdd1bfee4e5964e819caae8f37a1f8d5a0529f4",
+            ),
+            (
+                119,
+                "c06b1fcfb8d206bb4fe8e8cde10de7af236f619ff29c720de0083f7377491fd9",
+            ),
+            (
+                120,
+                "f425d2567f5c636c99335e5e8bb04669475b3b8b6f7523bbabbd11115cef8550",
+            ),
+            (
+                127,
+                "2388ace1b8d638348c6720ec543c3dc1a2db3d73bf5c5f029536827b27b9b45f",
+            ),
+            (
+                128,
+                "43a42610c7b657d1ce21bf0255e86be7ea01aa9dddf0701f596e99a4c6f61001",
+            ),
+            (
+                129,
+                "35b3c29046f207cfca0f9e23b9ed7f9fd19084699c413286eadbc80833f374b6",
+            ),
+            (
+                191,
+                "906c63fb3ffc7f5049f48e06176389eeaffd5f0e60acad1d8a8032129abb7cca",
+            ),
+            (
+                192,
+                "b7fe17c15760409bc62d2194f66cbf1a415cd966cbcdda29fdf923dc818b1652",
+            ),
+            (
+                1000,
+                "008549d94fa71e7a0a483d84380d05a923a4b18e79ba1f8a8ddac923956d32ef",
+            ),
+            (
+                4099,
+                "c04015f81d56b2866d1a8eff4aee5d1300c6de207cd1c46d356bc628ceb6fd33",
+            ),
+        ] {
+            assert_eq!(sha256_hex(&pattern(n)), want, "length {n}");
+        }
+    }
+
+    /// Every length from 0 to 512 bytes (eight blocks), folded into one
+    /// value: the SHA-256 of the concatenated hex digests, computed with
+    /// OpenSSL. One wrong digest at any length fails this.
+    #[test]
+    fn every_length_to_eight_blocks_matches_a_reference() {
+        let data = pattern(512);
+        let chain: String = (0..=512).map(|n| sha256_hex(&data[..n])).collect();
+        assert_eq!(
+            sha256_hex(chain.as_bytes()),
+            "c45bb5082b8cbe20c0b56238c78e6cc76ede0bc3859b62cc6fe8582a07c43591"
+        );
+    }
+
+    /// Property: a one-bit change anywhere in the message changes the
+    /// digest, and the digest is a pure function of the bytes.
+    #[test]
+    fn single_bit_flips_change_the_digest() {
+        let data = pattern(130);
+        let base = super::sha256(&data);
+        assert_eq!(base, super::sha256(&data.clone()));
+        for i in 0..data.len() {
+            for bit in [0u8, 3, 7] {
+                let mut d = data.clone();
+                d[i] ^= 1 << bit;
+                assert_ne!(super::sha256(&d), base, "byte {i} bit {bit}");
+            }
+        }
+    }
+
     #[test]
     fn fips_180_4_vectors() {
         assert_eq!(

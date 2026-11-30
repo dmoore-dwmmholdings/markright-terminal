@@ -805,6 +805,25 @@ pub(super) fn embed_images<'a>(
             (s, None) => Err(("image-unresolved", s.message())),
         };
         match outcome {
+            // comrak's safe renderer blanks `data:` URIs other than PNG,
+            // GIF, JPEG and WebP, so an embedded SVG or AVIF would become
+            // `src=""` with no note (MRK-79). The URI is built here from a
+            // fixed MIME type and base64, so it is written as raw HTML,
+            // with the alt text and title escaped. An SVG in an `<img>`
+            // cannot run script or load anything.
+            Ok(uri) if comrak::html::dangerous_url(&uri) => {
+                let mut alt = String::new();
+                plain_text(node, &mut alt);
+                let title = match &node.data.borrow().value {
+                    NodeValue::Image(l) if !l.title.is_empty() => {
+                        format!(" title=\"{}\"", escape_html(&l.title))
+                    }
+                    _ => String::new(),
+                };
+                let html = format!("<img src=\"{uri}\" alt=\"{}\"{title} />", escape_html(&alt));
+                node.insert_before(raw_node(arena, html));
+                node.detach();
+            }
             Ok(uri) => {
                 if let NodeValue::Image(l) = &mut node.data.borrow_mut().value {
                     l.url = uri;
