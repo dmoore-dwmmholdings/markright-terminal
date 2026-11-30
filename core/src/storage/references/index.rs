@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use super::extract::{DocumentFacts, ReferenceKind, document_facts};
 use super::resolve::{Note, ResolveError, Target, resolve_target};
@@ -220,6 +221,23 @@ pub struct ReferenceIndex {
     pub(super) sources: BTreeMap<String, Vec<u8>>,
     /// Raw bytes of documents that are not UTF-8.
     pub(super) raw_unreadable: BTreeMap<String, Vec<u8>>,
+    /// The scan and parsed facts the index was checked against, kept so
+    /// inclusion (MRK-15) resolves new references with the same rules.
+    pub(super) lookup: Option<Arc<Lookup>>,
+}
+
+/// What [`check`] needs, frozen at index build time.
+pub(super) struct Lookup {
+    pub(super) disk: Disk,
+    pub(super) facts: BTreeMap<String, DocumentFacts>,
+}
+
+impl std::fmt::Debug for Lookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lookup")
+            .field("documents", &self.facts.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What to put in a bundle (MRK-R5 uses this plan).
@@ -242,7 +260,8 @@ pub struct BundlePlan {
     pub broken: Vec<(String, String)>,
 }
 
-struct Disk {
+#[derive(Default)]
+pub(super) struct Disk {
     files: BTreeSet<String>,
     documents: BTreeSet<String>,
     folders: BTreeSet<String>,
@@ -392,7 +411,7 @@ impl ReferenceIndex {
 }
 
 /// Check one found reference.
-fn check(
+pub(super) fn check(
     source_path: &str,
     found: &super::extract::FoundReference,
     disk: &Disk,
@@ -578,6 +597,7 @@ impl Collection {
                 },
             );
         }
+        index.lookup = Some(Arc::new(Lookup { disk, facts }));
         Ok(index)
     }
 }
