@@ -53,7 +53,8 @@ let package = Package(
                 "NativeMarkdownTableInsertionTests.swift",
                 "NativeTaskMarkerEditTests.swift",
                 "NativeSourceLineSelectionTests.swift",
-                "NativeSourceOutlineTests.swift"
+                "NativeSourceOutlineTests.swift",
+                "NativeLivePreviewEditorTests.swift"
             ],
             sources: [
                 "NativeTestDirectory.swift",
