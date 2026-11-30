@@ -1,6 +1,6 @@
 # ADR 0002: active-line projection feasibility
 
-Status: MRK-9 in progress, not UI acceptance. Automatable spike evidence is complete; the remaining gates below need an attended person or physical hardware.
+Status: MRK-9 Done (owner decision: close with gates moved to MRK-54 to MRK-57). Not UI acceptance. MRK-12 froze the proposed contracts in [ADR 0006](adr-0006-delivery-contract-freeze.md).
 
 ## Desktop input-to-paint measurement — November 19, 2026
 
@@ -25,7 +25,7 @@ Both are below the provisional 50 ms p95 budget (MRK-R21.AC1) for this fixture. 
 | IME (R8.AC3) | Programmatic marked text and CDP composition; WebKit CDP case skipped | Real OS IME on desktop and iOS (attended person) |
 | VoiceOver / screen readers (R15.AC1, R21.AC2) | Automated light/dark accessibility audits pass; one unattended Mac attempt had no reliable output | Attended VoiceOver run on Mac and iOS (owner or listener) |
 | 1 MB documents (R21.AC1) | Desktop p95 above; native 1 MB edit/read smoke | Native iOS p95, named baseline hardware |
-| Shell/core comparison (R14) | Table below; Tauri recommended, not frozen | Freeze decision in MRK-12; Windows/Linux shells |
+| Shell/core comparison (R14) | Table below; Tauri proposed in ADR 0006 | Owner approval on MRK-12; Windows/Linux shells (MRK-26) |
 | Physical iPhone/iPad (R15) | Simulator only | Physical device run (owner hardware) |
 
 ## Native selection continuity — November 10, 2026
