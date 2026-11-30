@@ -1,0 +1,60 @@
+{
+  "format": "markright-envelope-v1-vectors",
+  "suite": "MRK1-AES256GCM-HKDFSHA256",
+  "note": "Fixed salt/nonce for vectors only; production uses fresh CSPRNG values.",
+  "epochKey": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+  "salt": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+  "nonce": "a0a1a2a3a4a5a6a7a8a9aaab",
+  "envelopes": [
+    {
+      "name": "content-root",
+      "context": {
+        "tenant": "alice",
+        "collection": "notes",
+        "document": "doc-1",
+        "revision": "rev-1",
+        "role": "content",
+        "parents": [],
+        "profile": "markright-0.1",
+        "epoch": "e1"
+      },
+      "plaintextUtf8": "# Title\n\nHello, world.\n",
+      "aad": "4d524b2d4141440100000005616c696365000000056e6f74657300000005646f632d31000000057265762d3100000007636f6e74656e74000000000000000d6d61726b72696768742d302e31000000026531000000194d524b312d41455332353647434d2d484b4446534841323536",
+      "envelope": "4d524b450101000000026531404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5fa0a1a2a3a4a5a6a7a8a9aaab00000027b7e1e684844d6b66c9949d434559898beee242576fd565027745e845194a49813a6e4a260ed5ff",
+      "sha256": "19e789bfd7ae655ef0a325784cc01f188a4d73594896cd73855e76131f014392"
+    },
+    {
+      "name": "asset-two-parents",
+      "context": {
+        "tenant": "alice",
+        "collection": "notes",
+        "document": "doc-1",
+        "revision": "rev-3",
+        "role": "asset",
+        "parents": [
+          "rev-1",
+          "rev-2"
+        ],
+        "profile": "markright-0.1",
+        "epoch": "e2"
+      },
+      "plaintextUtf8": "",
+      "aad": "4d524b2d4141440100000005616c696365000000056e6f74657300000005646f632d31000000057265762d3300000005617373657400000002000000057265762d31000000057265762d320000000d6d61726b72696768742d302e31000000026532000000194d524b312d41455332353647434d2d484b4446534841323536",
+      "envelope": "4d524b450101000000026532404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5fa0a1a2a3a4a5a6a7a8a9aaab0000001084d6dc9b088797228fa4e60e1631171d",
+      "sha256": "c79da34818c9d301b8e0c1fd22076cb1eb3e104033919fcea0dc289b6db3df4c"
+    }
+  ],
+  "wraps": [
+    {
+      "name": "recovery-e1",
+      "secret": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "context": {
+        "tenant": "alice",
+        "collection": "notes",
+        "epoch": "e1",
+        "purpose": "recovery"
+      },
+      "wrapped": "4d524b570101000000026531404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5fa0a1a2a3a4a5a6a7a8a9aaab00000030f7ca22702e82a9d360beb509af1d4aa2505da832c167566a6b789ac86b8ef4b62a6e13466be8c353b0ec65f3d1cb4316"
+    }
+  ]
+}

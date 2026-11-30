@@ -69,3 +69,7 @@ Identity is never inferred from paths: rename is a manifest revision for the sam
 ## Completion boundary
 
 The eleven emulator checks and local race model demonstrate scoped invariants only. This candidate records the requested envelope, finalize, recovery and enrollment decisions; implementation, security review, real Storage finalizer tests, device revocation and cost/region/auth-provider approvals remain MRK-31/MRK-29 gates. Production permission is still absent. The architecture can be reviewed locally without pretending those gates passed.
+
+## MRK-31 follow-up
+
+MRK-31 adds device-gated Firestore and Storage rules (`service/firebase/`), envelope v1 with test vectors, content-free logs, limits and a resumable outbox model. See `docs/sync-threat-model.md` for the threat model, metadata leakage, sign-out/removal/deletion behavior and the gates that remain before encrypted sync beta.
