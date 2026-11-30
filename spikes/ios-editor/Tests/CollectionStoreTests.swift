@@ -107,6 +107,43 @@ import Darwin
         XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("Nested").path))
     }
 
+    func testCollectionWithNonDocumentFilesOpensAndListsOnlyDocuments() async throws {
+        let (root, store) = try fixture()
+        try await store.createCollection("Work")
+        _ = try await store.createDocument(collection: "Work", name: "notes.mrk", source: "hi")
+        let work = root.appendingPathComponent("Work", isDirectory: true)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: work.appendingPathComponent("photo.png"))
+        try Data("x".utf8).write(to: work.appendingPathComponent("readme.txt"))
+        let names = try await store.documents(in: "Work")
+        XCTAssertEqual(names, ["notes.mrk"])
+        let opened = try await store.open(collection: "Work", name: "notes.mrk")
+        let saved = try await store.save(opened, source: "changed")
+        XCTAssertEqual(saved.source, "changed")
+        _ = try await store.createDocument(collection: "Work", name: "more.md", source: "")
+        let after = try await store.documents(in: "Work")
+        XCTAssertEqual(after, ["more.md", "notes.mrk"])
+        XCTAssertEqual(try Data(contentsOf: work.appendingPathComponent("photo.png")), Data([0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    func testNonDocumentSymlinkHiddenAndDirectoryEntriesAreStillRefused() async throws {
+        let (root, store) = try fixture()
+        try await store.createCollection("Work")
+        let work = root.appendingPathComponent("Work", isDirectory: true)
+        let outside = root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".png")
+        try Data("outside".utf8).write(to: outside)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        let link = work.appendingPathComponent("link.png")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        await expectRefusal { _ = try await store.documents(in: "Work") }
+        try FileManager.default.removeItem(at: link)
+        let hidden = work.appendingPathComponent(".secret.png")
+        try Data("h".utf8).write(to: hidden)
+        await expect(.invalidName(".secret.png")) { _ = try await store.documents(in: "Work") }
+        try FileManager.default.removeItem(at: hidden)
+        try FileManager.default.createDirectory(at: work.appendingPathComponent("sub"), withIntermediateDirectories: false)
+        await expect(.invalidName("sub")) { _ = try await store.documents(in: "Work") }
+    }
+
     func testCollectionAndDocumentSymlinksAndHardlinksAreRefused() async throws {
         let (root, store) = try fixture()
         try await store.createCollection("Work")
