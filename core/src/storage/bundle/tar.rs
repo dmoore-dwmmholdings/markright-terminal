@@ -10,6 +10,8 @@
 use std::io::{self, Read, Write};
 
 const BLOCK: usize = 512;
+/// Most bytes reserved before an entry's data is read.
+const PREALLOCATE_MAX: u64 = 1024 * 1024;
 
 /// Why an archive was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,6 +199,11 @@ pub(super) fn read_all(
                 kind: char::from(kind),
             });
         }
+        // A regular file carries no link target (MRK-79): the writer never
+        // sets one, and a reader that honored it would follow it.
+        if h[157..257].iter().any(|&b| b != 0) {
+            return Err(TarError::Corrupt(format!("{path} has a link target")));
+        }
         let size = parse_octal(&h[124..136], "size")?;
         if entries.len() >= limits.max_entries {
             return Err(TarError::TooLarge(format!(
@@ -218,10 +225,20 @@ pub(super) fn read_all(
             )));
         }
         let padded = size.div_ceil(BLOCK as u64) * BLOCK as u64;
-        let mut data = Vec::with_capacity(size as usize);
+        // Reserve only a little up front (MRK-79): the size field is not
+        // trusted until the data has arrived, so a 512-byte header cannot
+        // make the reader allocate the whole per-file limit.
+        let mut data = Vec::with_capacity(size.min(PREALLOCATE_MAX) as usize);
         input.take(padded).read_to_end(&mut data).map_err(io_err)?;
         if data.len() as u64 != padded {
             return Err(TarError::Corrupt(format!("{path} is cut short")));
+        }
+        // The padding is zeros, as the writer emits it, so no bytes in the
+        // archive are silently ignored.
+        if data[size as usize..].iter().any(|&b| b != 0) {
+            return Err(TarError::Corrupt(format!(
+                "{path} has data in its block padding"
+            )));
         }
         data.truncate(size as usize);
         entries.push((path, data));
@@ -237,6 +254,50 @@ mod tests {
         max_file_bytes: 1 << 20,
         max_total_bytes: 1 << 20,
     };
+
+    /// Recompute the checksum of the first header after a test edits it.
+    fn reseal(archive: &mut [u8]) {
+        archive[148..156].copy_from_slice(b"        ");
+        let sum: u32 = archive[..BLOCK].iter().map(|&b| u32::from(b)).sum();
+        archive[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    }
+
+    #[test]
+    fn numeric_fields_are_strict_octal() {
+        assert_eq!(parse_octal(b"0000644\0", "mode"), Ok(0o644));
+        assert_eq!(parse_octal(b"00000000017 ", "size"), Ok(0o17));
+        for bad in [
+            &b"\0\0\0\0\0\0\0\0"[..], // empty
+            b"0000008\0",             // not octal
+            b"00 0001\0",             // data after the end
+            b"\x80\0\0\0\0\0\0\x10",  // GNU base-256
+            b"-000001\0",             // sign
+            b"+000001\0",
+        ] {
+            assert!(parse_octal(bad, "size").is_err(), "{bad:?}");
+        }
+        // Twelve octal digits with no terminator still fit in u64.
+        assert_eq!(parse_octal(b"777777777777", "size"), Ok(0o777777777777));
+    }
+
+    #[test]
+    fn a_huge_size_field_does_not_allocate_it() {
+        // A header that claims the whole limit, followed by nothing. The
+        // reader must fail on the missing data, not reserve 256 MiB first.
+        let mut out = Vec::new();
+        write_entry(&mut out, "a.txt", b"").unwrap();
+        octal(&mut out[124..136], 200 * 1024 * 1024);
+        reseal(&mut out);
+        let limits = ReadLimits {
+            max_entries: 10,
+            max_file_bytes: 256 * 1024 * 1024,
+            max_total_bytes: 512 * 1024 * 1024,
+        };
+        assert!(matches!(
+            read_all(&mut out.as_slice(), limits),
+            Err(TarError::Corrupt(_))
+        ));
+    }
 
     #[test]
     fn round_trip_with_long_paths() {
@@ -271,6 +332,26 @@ mod tests {
         link[156] = b'2';
         assert!(matches!(
             read_all(&mut link.as_slice(), LIMITS),
+            Err(TarError::Corrupt(_))
+        ));
+        // With a fixed checksum, the link type itself is refused.
+        reseal(&mut link);
+        assert!(matches!(
+            read_all(&mut link.as_slice(), LIMITS),
+            Err(TarError::Unsupported { kind: '2', .. })
+        ));
+        // A regular file with a link target, and non-zero block padding.
+        let mut target = out.clone();
+        target[157..163].copy_from_slice(b"/etc/x");
+        reseal(&mut target);
+        assert!(matches!(
+            read_all(&mut target.as_slice(), LIMITS),
+            Err(TarError::Corrupt(_))
+        ));
+        let mut padding = out.clone();
+        padding[512 + 5] = b'!';
+        assert!(matches!(
+            read_all(&mut padding.as_slice(), LIMITS),
             Err(TarError::Corrupt(_))
         ));
         let cut = &out[..600];

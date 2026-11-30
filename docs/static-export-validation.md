@@ -2,7 +2,8 @@
 
 Code: `core/src/storage/references/static_export.rs`,
 `core/src/storage/bundle/` (`mod.rs`, `tar.rs`, `sha256.rs`).
-Tests: `core/tests/static_export.rs` and unit tests in those modules.
+Tests: `core/tests/static_export.rs`, `core/tests/export_hardening.rs`
+(MRK-79) and unit tests in those modules.
 Command-line entry point: `core/examples/mrk_export.rs`.
 
 ## Static export
@@ -23,7 +24,9 @@ Command-line entry point: `core/examples/mrk_export.rs`.
   base-uri 'none'; form-action 'none'`. There is no script, no remote load
   and no form. Raw HTML is not rendered. Local images resolve with the MRK-14
   `check()` and are embedded as `data:` URIs (PNG, JPEG, GIF, WebP, AVIF and
-  SVG; an SVG in an `<img>` cannot run script). Limits: 16 MiB per image and 64 MiB in total. Remote, external,
+  SVG; an SVG in an `<img>` cannot run script). SVG and AVIF are written as
+  raw `<img>` tags, because Comrak's safe renderer blanks those `data:` types.
+  Limits: 16 MiB per image and 64 MiB in total. Remote, external,
   unresolved, unreadable or over-budget images become a visible
   `mr-missing-asset` placeholder with a note.
 - The output is byte-for-byte stable for the same input. Code blocks are
@@ -101,5 +104,91 @@ sparse files, long names) than the import needs.
 
 - Mac app wiring: export and import commands, save panels, and showing notes.
 - A runtime that stores `FrozenResults` keyed by the fingerprints.
-- Platform evidence (iOS sandbox file access) and a security review of the
-  import path.
+- Platform evidence (iOS sandbox file access).
+- The open items in "MRK-79 security review" below: the owner decision on
+  imported exports, and the residual risks.
+
+## MRK-79 security review
+
+The review attacked the MRK-17 code as a hostile bundle author and as a
+hostile document author. All tests are std only. No dependency was added.
+
+### Findings and fixes
+
+| # | Finding | Severity | Fix |
+| :- | :- | :- | :- |
+| 1 | `tar::read_all` reserved the size from the header (up to 256 MiB) before it read any data. A 1 KB archive could make the reader reserve 256 MiB per entry. | Medium (memory) | The reservation is capped at 1 MiB. The data grows only as it is read. |
+| 2 | Bytes in the block padding after an entry's data were ignored. Two different archives gave the same files, and the padding could hide data. | Low | The padding must be zero, or the archive is `Corrupt`. |
+| 3 | A regular file could have a link target (`linkname`). | Low | A link target on any entry is `Corrupt`. |
+| 4 | When a write failed partway, the partial file stayed and the staging folder (`.mrk-tmp-*`) stayed next to `dest`. | Medium (no partial output) | `write_stage` removes the partial file, so the cleanup removes the staging folder. |
+| 5 | If the rename succeeded and the final folder sync failed, the cleanup still ran against the staging path. | Low | The cleanup runs only if the rename did not succeed. `dest` is then complete. |
+| 6 | The manifest could list any number of files. The listing was only bounded by the manifest size. | Low | A manifest that lists more files than `max_entries` is `TooLarge`. |
+| 7 | An embedded SVG or AVIF image became `<img src="">` with no note, because Comrak's safe renderer blanks those `data:` types. | Low (not security; silent loss) | The exporter writes these as raw `<img>` tags. The URI is built from a fixed MIME type and base64. The alt text and title are escaped. |
+
+### Evidence
+
+- SHA-256 (`sha256.rs` unit tests): the FIPS 180-4 vectors, the NIST CAVP
+  `SHA256ShortMsg` vectors, every padding boundary (55, 56, 63, 64, 119, 120
+  and others), every length from 0 to 512 bytes against a hashlib reference,
+  and single-bit flips.
+- tar (`tar.rs` unit tests): strict octal fields (no base-256, signs, empty
+  fields or `8`/`9`), no allocation from a 200 MiB size claim, link types,
+  link targets and padding.
+- `core/tests/export_hardening.rs`:
+  - hostile paths in the `name` and `prefix` fields: traversal, absolute,
+    trailing slash, `./`, hidden, `.markright`, reserved Windows names, `:`,
+    `\`, control characters, NFD, a wrong role, and a depth over 32;
+  - malformed headers: NUL or data after the NUL in the name, non-UTF-8 name
+    or prefix, base-256 or non-octal size, GNU magic, no magic, wrong version,
+    link target, bad checksum, padding data, data after the end marker, a
+    lone zero block, and every non-regular type flag (including PAX `x`/`g`
+    and GNU `L`/`K`);
+  - every truncation of a valid bundle is refused;
+  - every single-byte change of a valid bundle is refused or gives exactly the
+    same files;
+  - 2,000 random byte strings and 3,000 random archives (seeded xorshift, a
+    hostile path alphabet, lying manifests and link entries): no panics, and
+    every accepted archive writes only safe, distinct paths inside `dest`;
+  - entry-count, total-size, manifest-listing and size-claim bombs;
+  - a `FaultFs` fault at each folder creation, write, sync, folder sync and
+    rename: the parent folder is left empty, or holds only the complete
+    `dest`;
+  - an existing `dest` (folder, file or dangling link) is never touched;
+  - a hostile Markdown corpus (script, event handlers, `javascript:` and
+    obfuscated variants, `vbscript:`, `data:text/html`, `file:`, remote and
+    protocol-relative images, iframe, object, embed, meta refresh, base,
+    form, style `@import` and `url()`, a fence info string with
+    `"><script>`, title attribute breakouts, and an include with the same
+    content). A tag and attribute scanner finds no script, no handler, no
+    script URL and no network load in the HTML. The flattened Markdown
+    stays inert even in a renderer that passes raw HTML.
+- Every refused import leaves the parent folder of `dest` empty.
+
+### Residual risks (not fixed here)
+
+- `dest` is checked and then the staging folder is renamed. On macOS,
+  `rename` replaces an empty folder, so a folder created at `dest` between
+  the check and the rename by the same user is replaced. A fix needs an
+  exclusive rename (`renamex_np` with `RENAME_EXCL`) in the shared
+  `storage/fs.rs`, which is outside this issue.
+- Another process of the same user can change the staging folder while it is
+  filled. This is a same-user race and gives no new access.
+- The MRK-14 name rules allow format characters (bidirectional controls,
+  zero-width characters) in names. A bundle can use them to make a name look
+  like another name. A change belongs to the shared name rules.
+- The manifest's `broken` and `excluded_external` strings are not checked.
+  They are only shown to the user, so the app must show them as plain text.
+- `read_bundle` holds the whole bundle in memory (up to 512 MiB with the
+  default limits).
+
+### Owner decision needed
+
+An imported bundle's `export/*.html` and `export/*.md` are written by the
+bundle author, not by this app. The import checks their names, sizes and
+hashes, but not their content, and writes them to `.markright/export/`. The
+same applies to `markright-js` blocks in imported sources. Options:
+
+1. Keep them, and treat them as untrusted: the app must only show them in a
+   sandbox with no script and no network.
+2. Drop them on import, and make new exports from the imported sources.
+3. Keep them only if they match a new export of the imported sources.
