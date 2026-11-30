@@ -15,6 +15,7 @@ import uuid
 DIRECTORY = Path(__file__).resolve().parent
 ROOT = DIRECTORY.parent.parent
 BUILD = ROOT / "spikes" / ".build" / "macos-native-collection-checks"
+BRIDGE = ROOT / "bridge" / "apple"
 MINIMUM_FREE = 20 * 1024**3
 TIMEOUT_SECONDS = 90
 
@@ -22,6 +23,31 @@ TIMEOUT_SECONDS = 90
 def require_headroom():
     if shutil.disk_usage(ROOT).free < MINIMUM_FREE:
         raise RuntimeError("Below 20 GiB free; no further compile or probe process started.")
+
+
+def core_library():
+    """The macOS slice of the Rust core built by bridge/apple/build-core-xcframework.sh."""
+    framework = BRIDGE / "build" / "MarkrightCoreFFI.xcframework"
+    candidates = sorted(framework.glob("macos-*/libmarkright_core.a"))
+    if not candidates:
+        raise RuntimeError("Missing the core XCFramework. Run bridge/apple/build-core-xcframework.sh --host-only first "
+                           "(see docs/live-preview-validation.md for the toolchain note).")
+    return candidates[0]
+
+
+def build_bridge(target, cache, modules):
+    """Compile the Swift bridge (MRK-20) as two static modules, like its SwiftPM package."""
+    modules.mkdir(parents=True, exist_ok=True)
+    for name in ("MarkrightCore", "MarkrightLivePreview"):
+        require_headroom()
+        sources = sorted((BRIDGE / "Sources" / name).glob("*.swift"))
+        subprocess.run([
+            "/usr/bin/xcrun", "swiftc", "-j", "2", "-swift-version", "6", "-warnings-as-errors",
+            "-parse-as-library", "-target", target, "-module-cache-path", str(cache),
+            "-I", str(BRIDGE / "include"), "-I", str(modules),
+            "-module-name", name, "-emit-module", "-emit-module-path", str(modules / (name + ".swiftmodule")),
+            "-emit-library", "-static", "-o", str(modules / ("lib" + name + ".a")), *map(str, sources),
+        ], cwd=ROOT, check=True, timeout=TIMEOUT_SECONDS)
 
 
 def main():
@@ -58,6 +84,10 @@ def main():
                 "UTTypeTagSpecification": {"public.filename-extension": ["mrk"]},
             }],
         }, stream)
+    target = f"{platform.machine()}-apple-macos14.0"
+    modules = BUILD / "BridgeModules"
+    core = core_library()
+    build_bridge(target, cache, modules)
     shared = DIRECTORY.parent / "ios-editor" / "Sources"
     sources = [shared / name for name in (
         "CollectionStore.swift", "RecoveryDraft.swift", "DocumentSession.swift",
@@ -80,12 +110,15 @@ def main():
         DIRECTORY / "NativeCollectionChecks" / "SourceLineSelectionChecks.swift",
         DIRECTORY / "NativeCollectionChecks" / "OutlineChecks.swift",
         DIRECTORY / "NativeCollectionChecks" / "PreviewChecks.swift",
+        DIRECTORY / "NativeCollectionChecks" / "LivePreviewChecks.swift",
     ]
     require_headroom()
     subprocess.run([
         "/usr/bin/xcrun", "swiftc", "-j", "2", "-swift-version", "6", "-warnings-as-errors",
-        "-parse-as-library", "-target", f"{platform.machine()}-apple-macos14.0",
-        "-module-cache-path", str(cache), *map(str, sources), "-o", str(executable),
+        "-parse-as-library", "-target", target, "-module-cache-path", str(cache),
+        "-I", str(BRIDGE / "include"), "-I", str(modules), "-L", str(modules),
+        "-lMarkrightCore", "-lMarkrightLivePreview", str(core),
+        *map(str, sources), "-o", str(executable),
     ], cwd=ROOT, check=True, timeout=TIMEOUT_SECONDS)
     if executable.stat().st_size > 20 * 1024**2:
         raise RuntimeError("Unexpectedly large probe executable; not launched.")
