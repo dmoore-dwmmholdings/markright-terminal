@@ -1,0 +1,4 @@
+module MarkrightCoreFFI {
+    header "markright_core.h"
+    export *
+}

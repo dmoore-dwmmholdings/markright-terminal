@@ -18,6 +18,8 @@ mod data;
 mod diagnostic;
 mod document;
 mod export;
+pub mod ffi;
+pub mod live_preview;
 mod profile;
 mod source;
 pub mod storage;
@@ -29,6 +31,10 @@ pub use data::{
 pub use diagnostic::{Diagnostic, Severity};
 pub use document::{Document, Extension, ExtensionKind, ParseError, ParseOptions};
 pub use export::{HtmlExport, ImportError, export_html, export_source, import_bytes};
+pub use live_preview::{
+    ActiveKind, ActiveUnit, Decoration, LivePreview, Mode, PreviewError, PreviewOptions, Role,
+    live_preview,
+};
 pub use profile::{DocumentKind, Profile, detect_profile};
 pub use source::{LineIndex, Span};
 

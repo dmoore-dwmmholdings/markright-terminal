@@ -13,3 +13,6 @@ spikes/desktop/build/
 spikes/.build/
 spikes/.swiftpm/
 core/target/
+bridge/apple/build/
+bridge/apple/.build/
+bridge/apple/.swiftpm/
