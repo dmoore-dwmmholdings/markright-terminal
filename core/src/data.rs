@@ -1183,3 +1183,11 @@ fn next_line(source: &str, end: usize, limit: usize) -> usize {
         _ => limit,
     }
 }
+
+/// Parse one strict JSON document (no trailing text, nesting at most
+/// `max_depth`). Used for bundle manifests (MRK-17).
+pub(crate) fn parse_json(text: &str, max_depth: usize) -> Result<JsonValue, String> {
+    JsonParser::new(text, 0, max_depth)
+        .document()
+        .map_err(|(kind, s, _)| format!("{kind:?} at byte {s}"))
+}
