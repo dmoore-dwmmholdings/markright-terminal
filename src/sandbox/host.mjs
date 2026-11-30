@@ -4,7 +4,9 @@
 //
 // What this is: an off-UI-thread, killable isolation boundary for the guest.
 // What it is not: an OS process sandbox or a network-isolation boundary. A
-// worker thread shares the editor's process. See docs/sandbox-trust-boundary.md.
+// worker thread shares the editor's process. For OS process and network
+// isolation use ProcessSandboxHost (process-host.mjs, MRK-60), which keeps the
+// same run() contract. See docs/sandbox-trust-boundary.md.
 
 import { Worker } from 'node:worker_threads';
 import {
