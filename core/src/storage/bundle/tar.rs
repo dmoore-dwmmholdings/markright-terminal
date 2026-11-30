@@ -11,6 +11,7 @@ use std::io::{self, Read, Write};
 
 const BLOCK: usize = 512;
 /// Most bytes reserved before an entry's data is read.
+#[cfg(test)]
 const PREALLOCATE_MAX: u64 = 1024 * 1024;
 
 /// Why an archive was refused.
@@ -141,16 +142,52 @@ fn c_string(field: &[u8], what: &str) -> Result<String, TarError> {
         .map_err(|_| TarError::Corrupt(format!("the {what} is not UTF-8")))
 }
 
-/// Read every entry into memory, refusing anything the writer would not
-/// produce. Sizes are checked against the limits before the data is read.
-pub(super) fn read_all(
-    input: &mut dyn Read,
+/// One entry header, checked. Its data follows in the archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Header {
+    pub path: String,
+    pub size: u64,
+}
+
+/// A streaming reader (MRK-81): it holds one 512-byte block, never a whole
+/// entry. [`Reader::next_header`] checks the next header against the
+/// limits before any data is read; [`Reader::data`] then reads that
+/// entry's data, and the padding after it must be zero.
+pub(super) struct Reader<'a> {
+    input: &'a mut dyn Read,
     limits: ReadLimits,
-) -> Result<Vec<(String, Vec<u8>)>, TarError> {
-    let mut entries = Vec::new();
-    let mut total: u64 = 0;
-    let mut h = [0u8; BLOCK];
-    loop {
+    entries: usize,
+    total: u64,
+    /// Data bytes of the current entry not yet read.
+    remaining: u64,
+    /// Padding bytes after the current entry's data.
+    padding: u64,
+    in_entry: bool,
+}
+
+impl<'a> Reader<'a> {
+    pub(super) fn new(input: &'a mut dyn Read, limits: ReadLimits) -> Self {
+        Self {
+            input,
+            limits,
+            entries: 0,
+            total: 0,
+            remaining: 0,
+            padding: 0,
+            in_entry: false,
+        }
+    }
+
+    /// The next entry, or `None` at a valid end marker (two zero blocks,
+    /// then only zero blocks). Unread data of the previous entry is read
+    /// and checked first.
+    pub(super) fn next_header(&mut self) -> Result<Option<Header>, TarError> {
+        if self.in_entry {
+            let mut sink = io::sink();
+            self.data().copy_to(&mut sink)?;
+        }
+        let mut h = [0u8; BLOCK];
+        let input = &mut *self.input;
         if !read_block(input, &mut h)? {
             return Err(TarError::Corrupt("the archive has no end marker".into()));
         }
@@ -166,83 +203,213 @@ pub(super) fn read_all(
                     ));
                 }
             }
-            return Ok(entries);
+            return Ok(None);
         }
-        if &h[257..263] != b"ustar\0" || &h[263..265] != b"00" {
-            return Err(TarError::Corrupt("an entry is not in ustar format".into()));
-        }
-        let stored = parse_octal(&h[148..156], "checksum")?;
-        let mut sum: u64 = 0;
-        for (i, &b) in h.iter().enumerate() {
-            sum += if (148..156).contains(&i) {
-                32
-            } else {
-                u64::from(b)
-            };
-        }
-        if sum != stored {
-            return Err(TarError::Corrupt(
-                "an entry header checksum is wrong".into(),
-            ));
-        }
-        let name = c_string(&h[0..100], "name")?;
-        let prefix = c_string(&h[345..500], "prefix")?;
-        let path = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let kind = h[156];
-        if kind != b'0' && kind != 0 {
-            return Err(TarError::Unsupported {
-                path,
-                kind: char::from(kind),
-            });
-        }
-        // A regular file carries no link target (MRK-79): the writer never
-        // sets one, and a reader that honored it would follow it.
-        if h[157..257].iter().any(|&b| b != 0) {
-            return Err(TarError::Corrupt(format!("{path} has a link target")));
-        }
-        let size = parse_octal(&h[124..136], "size")?;
-        if entries.len() >= limits.max_entries {
+        let header = parse_header(&h)?;
+        if self.entries >= self.limits.max_entries {
             return Err(TarError::TooLarge(format!(
                 "the bundle has more than {} files",
-                limits.max_entries
+                self.limits.max_entries
             )));
         }
-        if size > limits.max_file_bytes {
+        if header.size > self.limits.max_file_bytes {
             return Err(TarError::TooLarge(format!(
-                "{path} is {size} bytes; the limit is {} bytes",
-                limits.max_file_bytes
+                "{} is {} bytes; the limit is {} bytes",
+                header.path, header.size, self.limits.max_file_bytes
             )));
         }
-        total = total.saturating_add(size);
-        if total > limits.max_total_bytes {
+        self.total = self.total.saturating_add(header.size);
+        if self.total > self.limits.max_total_bytes {
             return Err(TarError::TooLarge(format!(
                 "the bundle is over {} bytes",
-                limits.max_total_bytes
+                self.limits.max_total_bytes
             )));
         }
-        let padded = size.div_ceil(BLOCK as u64) * BLOCK as u64;
+        self.entries += 1;
+        self.remaining = header.size;
+        self.padding = header.size.div_ceil(BLOCK as u64) * BLOCK as u64 - header.size;
+        self.in_entry = true;
+        Ok(Some(header))
+    }
+
+    /// The current entry's data. Read it to the end (or call
+    /// [`EntryData::copy_to`]); the padding is checked when the data ends.
+    pub(super) fn data(&mut self) -> EntryData<'_, 'a> {
+        EntryData {
+            reader: self,
+            error: None,
+        }
+    }
+}
+
+/// The data of one entry, as [`Read`]. A damaged archive (cut short, data
+/// in the padding) ends the read with an error and leaves the reason in
+/// [`EntryData::take_error`].
+pub(super) struct EntryData<'r, 'a> {
+    reader: &'r mut Reader<'a>,
+    error: Option<TarError>,
+}
+
+impl EntryData<'_, '_> {
+    /// The archive problem that ended the read, if any. An I/O error of
+    /// the caller's own (for example a full disk) is not recorded here.
+    pub(super) fn take_error(&mut self) -> Option<TarError> {
+        self.error.take()
+    }
+
+    /// Copy the rest of the data to `out` through a fixed buffer.
+    pub(super) fn copy_to(&mut self, out: &mut dyn Write) -> Result<u64, TarError> {
+        let mut buf = [0u8; 8 * 1024];
+        let mut n: u64 = 0;
+        loop {
+            match self.read(&mut buf) {
+                Ok(0) => return Ok(n),
+                Ok(k) => {
+                    out.write_all(&buf[..k]).map_err(io_err)?;
+                    n += k as u64;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(self.take_error().unwrap_or_else(|| io_err(e))),
+            }
+        }
+    }
+
+    fn fail(&mut self, e: TarError) -> io::Error {
+        let msg = match &e {
+            TarError::Corrupt(m) | TarError::Io(m) => m.clone(),
+            other => format!("{other:?}"),
+        };
+        self.error = Some(e);
+        io::Error::new(io::ErrorKind::InvalidData, msg)
+    }
+
+    fn finish_padding(&mut self) -> io::Result<()> {
+        let r = &mut *self.reader;
+        let mut pad = [0u8; BLOCK];
+        let want = r.padding as usize;
+        let mut filled = 0;
+        while filled < want {
+            match r.input.read(&mut pad[filled..want]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(self.fail(io_err(e))),
+            }
+        }
+        if filled < want {
+            return Err(self.fail(TarError::Corrupt("an entry is cut short".into())));
+        }
+        // The padding is zeros, as the writer emits it, so no bytes in the
+        // archive are silently ignored (MRK-79).
+        if pad[..want].iter().any(|&b| b != 0) {
+            return Err(self.fail(TarError::Corrupt(
+                "an entry has data in its block padding".into(),
+            )));
+        }
+        let r = &mut *self.reader;
+        r.padding = 0;
+        r.in_entry = false;
+        Ok(())
+    }
+}
+
+impl Read for EntryData<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if !self.reader.in_entry {
+            return Ok(0);
+        }
+        if self.reader.remaining == 0 {
+            self.finish_padding()?;
+            return Ok(0);
+        }
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let want = buf
+            .len()
+            .min(usize::try_from(self.reader.remaining).unwrap_or(usize::MAX));
+        let n = loop {
+            match self.reader.input.read(&mut buf[..want]) {
+                Ok(n) => break n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(self.fail(io_err(e))),
+            }
+        };
+        if n == 0 {
+            return Err(self.fail(TarError::Corrupt("an entry is cut short".into())));
+        }
+        self.reader.remaining -= n as u64;
+        if self.reader.remaining == 0 {
+            self.finish_padding()?;
+        }
+        Ok(n)
+    }
+}
+
+/// Check one non-zero header block.
+fn parse_header(h: &[u8; BLOCK]) -> Result<Header, TarError> {
+    if &h[257..263] != b"ustar\0" || &h[263..265] != b"00" {
+        return Err(TarError::Corrupt("an entry is not in ustar format".into()));
+    }
+    let stored = parse_octal(&h[148..156], "checksum")?;
+    let mut sum: u64 = 0;
+    for (i, &b) in h.iter().enumerate() {
+        sum += if (148..156).contains(&i) {
+            32
+        } else {
+            u64::from(b)
+        };
+    }
+    if sum != stored {
+        return Err(TarError::Corrupt(
+            "an entry header checksum is wrong".into(),
+        ));
+    }
+    let name = c_string(&h[0..100], "name")?;
+    let prefix = c_string(&h[345..500], "prefix")?;
+    let path = if prefix.is_empty() {
+        name
+    } else {
+        format!("{prefix}/{name}")
+    };
+    let kind = h[156];
+    if kind != b'0' && kind != 0 {
+        return Err(TarError::Unsupported {
+            path,
+            kind: char::from(kind),
+        });
+    }
+    // A regular file carries no link target (MRK-79): the writer never
+    // sets one, and a reader that honored it would follow it.
+    if h[157..257].iter().any(|&b| b != 0) {
+        return Err(TarError::Corrupt(format!("{path} has a link target")));
+    }
+    let size = parse_octal(&h[124..136], "size")?;
+    Ok(Header { path, size })
+}
+
+/// Read every entry into memory, refusing anything the writer would not
+/// produce. Sizes are checked against the limits before the data is read.
+/// Only the unit tests use it; the bundle layer streams with [`Reader`].
+#[cfg(test)]
+pub(super) fn read_all(
+    input: &mut dyn Read,
+    limits: ReadLimits,
+) -> Result<Vec<(String, Vec<u8>)>, TarError> {
+    let mut reader = Reader::new(input, limits);
+    let mut entries = Vec::new();
+    while let Some(Header { path, size }) = reader.next_header()? {
         // Reserve only a little up front (MRK-79): the size field is not
         // trusted until the data has arrived, so a 512-byte header cannot
         // make the reader allocate the whole per-file limit.
         let mut data = Vec::with_capacity(size.min(PREALLOCATE_MAX) as usize);
-        input.take(padded).read_to_end(&mut data).map_err(io_err)?;
-        if data.len() as u64 != padded {
-            return Err(TarError::Corrupt(format!("{path} is cut short")));
-        }
-        // The padding is zeros, as the writer emits it, so no bytes in the
-        // archive are silently ignored.
-        if data[size as usize..].iter().any(|&b| b != 0) {
-            return Err(TarError::Corrupt(format!(
-                "{path} has data in its block padding"
-            )));
-        }
-        data.truncate(size as usize);
+        reader.data().copy_to(&mut data).map_err(|e| match e {
+            TarError::Corrupt(m) => TarError::Corrupt(format!("{path}: {m}")),
+            other => other,
+        })?;
         entries.push((path, data));
     }
+    Ok(entries)
 }
 
 #[cfg(test)]

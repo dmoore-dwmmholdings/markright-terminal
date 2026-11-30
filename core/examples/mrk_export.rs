@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use markright_core::storage::{
     BundleLimits, BundleOptions, Collection, ExportOptions, ExternalGrants, FrozenResults, RealFs,
-    import_bundle, read_bundle,
+    import_bundle, verify_bundle,
 };
 
 fn usage() -> ExitCode {
@@ -112,19 +112,15 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         ["verify", bundle] => {
             let mut r = BufReader::new(File::open(bundle).map_err(|e| s(&e))?);
-            let b = read_bundle(&mut r, BundleLimits::default()).map_err(|e| s(&e))?;
-            println!(
-                "ok: {} files, roots {:?}",
-                b.manifest.files.len(),
-                b.manifest.roots
-            );
+            let m = verify_bundle(&mut r, BundleLimits::default()).map_err(|e| s(&e))?;
+            println!("ok: {} files, roots {:?}", m.files.len(), m.roots);
             Ok(())
         }
         ["import", bundle, dest] => {
             let mut r = BufReader::new(File::open(bundle).map_err(|e| s(&e))?);
-            let b = import_bundle(&RealFs, &mut r, Path::new(dest), BundleLimits::default())
+            let m = import_bundle(&RealFs, &mut r, Path::new(dest), BundleLimits::default())
                 .map_err(|e| s(&e))?;
-            println!("imported {} files into {dest}", b.manifest.files.len());
+            println!("imported {} files into {dest}", m.files.len());
             Ok(())
         }
         _ => Err(String::new()),

@@ -555,14 +555,34 @@ fn random_archives_never_write_unsafe_paths() {
 
 #[test]
 fn entry_count_size_and_listing_bombs_are_refused() {
-    // 10,001 empty entries: refused at the count limit, before any write.
+    // 10,001 empty entries that are not listed: the streaming import
+    // (MRK-81) refuses the first one as unlisted, before its data is read.
     let mut out = Vec::new();
     push_entry(&mut out, "manifest.json", &manifest(&[], &[]), b'0');
     for i in 0..10_001 {
         push_entry(&mut out, &format!("source/f{i}.md"), b"", b'0');
     }
     out.extend_from_slice(&[0u8; 1024]);
-    assert!(matches!(refused(&out), BundleError::TooLarge(_)));
+    assert!(matches!(refused(&out), BundleError::Unlisted(_)));
+    // The manifest plus `max_entries` listed entries is one entry over the
+    // archive limit: refused at the count limit, and the staged files are
+    // removed.
+    let small = BundleLimits {
+        max_entries: 50,
+        ..BundleLimits::default()
+    };
+    let names: Vec<String> = (0..50).map(|i| format!("source/f{i}.md")).collect();
+    let listed: Vec<(&str, &[u8])> = names.iter().map(|p| (p.as_str(), &b""[..])).collect();
+    let parent = TempDir::new("mrk81-count");
+    let err = import_bundle(
+        &RealFs,
+        &mut Cursor::new(bundle(&listed, &[])),
+        &parent.path().join("dest"),
+        small,
+    )
+    .unwrap_err();
+    assert!(matches!(err, BundleError::TooLarge(_)), "{err:?}");
+    assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0);
 
     // Many files each under the per-file limit, over the total.
     let limits = BundleLimits {
@@ -591,10 +611,24 @@ fn entry_count_size_and_listing_bombs_are_refused() {
 
     // A header that claims 200 MiB, then ends: refused (and the reader
     // does not reserve the claimed size first).
+    // The entry is listed with that size, so the streaming import starts
+    // to write it and must remove it.
+    let listing = format!(
+        "{{\"format\": \"markright-bundle\", \"version\": 1, \"roots\": [], \"files\": \
+         [{{\"path\": \"source/big.md\", \"role\": \"source\", \"size\": {}, \
+         \"sha256\": \"{}\"}}]}}",
+        200u64 << 20,
+        "0".repeat(64)
+    );
+    let mut out = Vec::new();
+    push_entry(&mut out, "manifest.json", listing.as_bytes(), b'0');
+    out.extend_from_slice(&header_split(b"", b"source/big.md", 200 << 20, b'0'));
+    out.extend_from_slice(&[b'x'; 4096]);
+    assert!(matches!(refused(&out), BundleError::Corrupt(_)));
     let mut out = Vec::new();
     push_entry(&mut out, "manifest.json", &manifest(&[], &[]), b'0');
     out.extend_from_slice(&header_split(b"", b"source/big.md", 200 << 20, b'0'));
-    assert!(matches!(refused(&out), BundleError::Corrupt(_)));
+    assert!(matches!(refused(&out), BundleError::Unlisted(_)));
 }
 
 // -------------------------------------------------- atomic materialization

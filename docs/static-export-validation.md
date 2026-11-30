@@ -105,8 +105,9 @@ sparse files, long names) than the import needs.
 - Mac app wiring: export and import commands, save panels, and showing notes.
 - A runtime that stores `FrozenResults` keyed by the fingerprints.
 - Platform evidence (iOS sandbox file access).
-- The open items in "MRK-79 security review" below: the owner decision on
-  imported exports, and the residual risks.
+- The open item in "MRK-79 security review" below: the owner decision on
+  imported exports. MRK-81 fixed the other residual risks (see "MRK-81
+  import hardening").
 
 ## MRK-79 security review
 
@@ -164,22 +165,13 @@ hostile document author. All tests are std only. No dependency was added.
     stays inert even in a renderer that passes raw HTML.
 - Every refused import leaves the parent folder of `dest` empty.
 
-### Residual risks (not fixed here)
+### Residual risks
 
-- `dest` is checked and then the staging folder is renamed. On macOS,
-  `rename` replaces an empty folder, so a folder created at `dest` between
-  the check and the rename by the same user is replaced. A fix needs an
-  exclusive rename (`renamex_np` with `RENAME_EXCL`) in the shared
-  `storage/fs.rs`, which is outside this issue.
+MRK-81 fixed four of the five residual risks that this review found. See
+"MRK-81 import hardening" below. One remains:
+
 - Another process of the same user can change the staging folder while it is
   filled. This is a same-user race and gives no new access.
-- The MRK-14 name rules allow format characters (bidirectional controls,
-  zero-width characters) in names. A bundle can use them to make a name look
-  like another name. A change belongs to the shared name rules.
-- The manifest's `broken` and `excluded_external` strings are not checked.
-  They are only shown to the user, so the app must show them as plain text.
-- `read_bundle` holds the whole bundle in memory (up to 512 MiB with the
-  default limits).
 
 ### Owner decision needed
 
@@ -192,3 +184,55 @@ same applies to `markright-js` blocks in imported sources. Options:
    sandbox with no script and no network.
 2. Drop them on import, and make new exports from the imported sources.
 3. Keep them only if they match a new export of the imported sources.
+
+## MRK-81 import hardening
+
+MRK-81 fixed the residual risks of the MRK-79 review. It does not change what
+the import does with imported `export/*.html`, `export/*.md` or `markright-js`
+blocks. That is still the owner decision above.
+
+| # | Risk | Fix |
+| :- | :- | :- |
+| 1 | `dest` was checked and then the staging folder was renamed. On macOS, `rename` replaces an empty folder, so a folder created at `dest` between the check and the rename was replaced. | `storage::fs::rename_noreplace` (and `Fs::rename_noreplace`) renames only if nothing is at the destination, in one system call: `renameatx_np` with `RENAME_EXCL` on Apple platforms, `renameat2` with `RENAME_NOREPLACE` on Linux. If the file system or kernel does not support the flag, and on other platforms, it falls back to check-then-rename (documented in `fs.rs`). The import's final rename uses it, and an existing destination is `DestinationExists`. The existing `rename` callers are unchanged. |
+| 2 | The name rules allowed bidirectional controls and zero-width characters, so a name could look like another name. | `name::name_problem` refuses them with `HIDDEN_CHAR_PROBLEM`: "name contains an invisible or text-direction character (a bidirectional control or a zero-width character), which can make it look like another name". ZWJ and ZWNJ are allowed only between two visible non-ASCII characters (emoji sequences, Persian and Indic text). Tag characters are allowed only in a flag sequence after U+1F3F4. Variation selectors are allowed. This is a shared rule: it applies to every collection name, so an existing file with such a name is now skipped by scans as an invalid name. |
+| 3 | The manifest's `broken` and `excluded_external` strings were not checked. | Each string must be 1 to 4,096 bytes (`MAX_NOTE_BYTES`), with no control characters and no hidden characters. Each list is bounded by `max_entries`. A `broken` source must be a document in `source/`. A `broken` that is not a list of `[source, target]` pairs is refused. The same `check_manifest` runs on export, so a document whose broken or external target has such characters cannot be exported. |
+| 4 | `read_bundle` held the whole bundle in memory. | `import_bundle` and the new `verify_bundle` stream. `tar::Reader` reads one header at a time and checks its limits before any data. The manifest must be the first entry; it is read (up to 8 MiB) and checked before any file. Each entry's size is compared with the listing before its data is read. The data is copied in 64 KiB blocks (`STREAM_BUFFER`) into the staging folder through the incremental `Sha256`. A hash or padding error removes the staging folder. `read_bundle` stays for callers that want the bytes in memory. |
+
+API change: `import_bundle` returns the `BundleManifest`, not a
+`VerifiedBundle`. `Fs` has two new methods: `write_new_from` and
+`rename_noreplace`.
+
+Because the import streams, a bundle with several defects reports the first
+defect in stream order. For example, an unlisted entry is reported before a
+total-size bomb further on.
+
+### Evidence
+
+- `core/tests/import_hardening.rs`:
+  - `rename_noreplace` onto an empty folder, a non-empty folder, a file and a
+    dangling link gives `AlreadyExists`, and both sides are unchanged;
+  - a file system that creates `dest` just before the final rename: the
+    import is `DestinationExists`, the racer's folder is kept and empty, and
+    no staging folder is left (streaming and in-memory paths);
+  - 200 rounds of a real second thread that creates `dest` and writes a file
+    during the import: either the import's complete folder or the racer's
+    folder with its file, never a mix or a replaced folder;
+  - 16 hidden characters at the start, middle and end of names, and between
+    Hebrew letters, the RLO spoof, and misplaced joiners and tags are refused;
+    emoji ZWJ sequences, Persian ZWNJ, variation selectors and subdivision
+    flags are allowed;
+  - a bundle path with a hidden character (in a file or folder name) is
+    `InvalidPath` with the clear reason;
+  - `broken` and `excluded_external` strings that are empty, too long, or
+    have control, C1 or hidden characters, a `broken` source that is not a
+    document in `source/`, wrong shapes, and lists over the entry limit are
+    refused; valid strings, including Persian text with a ZWNJ, are accepted.
+- `core/tests/import_memory.rs`: a counting global allocator measures the
+  peak heap while a 64 MiB bundle, generated as it is read, is verified and
+  imported. Both stay under 4 MiB. The control: `read_bundle` of the same
+  bundle peaks above 64 MiB.
+- `sha256.rs`: incremental updates match the one-shot hash.
+- The existing MRK-17 and MRK-79 tests pass unchanged, apart from the
+  multi-defect cases whose first defect changed with the stream order.
+- `cargo check --lib` passes for `x86_64-unknown-linux-gnu`,
+  `x86_64-pc-windows-msvc` and `aarch64-apple-ios`.
