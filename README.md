@@ -18,6 +18,7 @@ A **native companion preview** (MRK-46) adds opt-in partial inline preview besid
 ## Reproduce
 
 - Node 22+: `npm ci --ignore-scripts`, then `npm test`.
+- Markright core (MRK-13 CommonMark/GFM baseline): `cargo test --locked --manifest-path core/Cargo.toml` (set `CARGO_TARGET_DIR` to a temporary directory).
 - Native parser comparison: `cargo run --locked --manifest-path spikes/native-parser/Cargo.toml` (optional `-- --diffs`).
 - macOS headless TextKit storage: `swift spikes/native-editor/source-mapping.swift`.
 - Headless 1 MB projection measurement: `node scripts/measure-editor.mjs`.

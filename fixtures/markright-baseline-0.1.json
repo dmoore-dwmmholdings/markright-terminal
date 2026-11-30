@@ -1,0 +1,389 @@
+[
+  {
+    "category": "headings",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<h1>One</h1>\n<h6>Six</h6>\n",
+    "markdown": "# One\n\n###### Six #\n",
+    "name": "heading-atx"
+  },
+  {
+    "category": "headings",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<h1>Title</h1>\n<h2>Sub</h2>\n",
+    "markdown": "Title\n=====\n\nSub\n---\n",
+    "name": "heading-setext"
+  },
+  {
+    "category": "paragraphs",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<p>First line\nsame paragraph</p>\n<p>Second paragraph</p>\n",
+    "markdown": "First line\nsame paragraph\n\nSecond paragraph\n",
+    "name": "paragraphs"
+  },
+  {
+    "category": "emphasis and strong",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<p><em>em</em> <em>em</em> <strong>strong</strong> <strong>strong</strong> <em><strong>both</strong></em></p>\n",
+    "markdown": "*em* _em_ **strong** __strong__ ***both***\n",
+    "name": "emphasis-strong"
+  },
+  {
+    "category": "blockquotes",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<blockquote>\n<p>quote</p>\n<blockquote>\n<p>nested\nlazy</p>\n</blockquote>\n</blockquote>\n",
+    "markdown": "> quote\n> > nested\nlazy\n",
+    "name": "blockquote"
+  },
+  {
+    "category": "unordered lists",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<ul>\n<li>one</li>\n<li>two\n<ul>\n<li>nested</li>\n</ul>\n</li>\n</ul>\n",
+    "markdown": "- one\n- two\n  - nested\n",
+    "name": "unordered-list"
+  },
+  {
+    "category": "ordered lists",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<ol start=\"3\">\n<li>three</li>\n<li>four</li>\n</ol>\n",
+    "markdown": "3. three\n4. four\n",
+    "name": "ordered-list"
+  },
+  {
+    "category": "task lists",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<ul>\n<li><input type=\"checkbox\" disabled=\"\" /> open</li>\n<li><input type=\"checkbox\" checked=\"\" disabled=\"\" /> done</li>\n</ul>\n",
+    "markdown": "- [ ] open\n- [x] done\n",
+    "name": "task-list"
+  },
+  {
+    "category": "links",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<p><a href=\"https://example.com\" title=\"t\">inline</a> and <a href=\"./doc.md\">ref</a></p>\n",
+    "markdown": "[inline](https://example.com \"t\") and [ref][r]\n\n[r]: ./doc.md\n",
+    "name": "links"
+  },
+  {
+    "category": "images",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<p><img src=\"img.png\" alt=\"alt text\" title=\"title\" /></p>\n",
+    "markdown": "![alt *text*](img.png \"title\")\n",
+    "name": "images"
+  },
+  {
+    "category": "thematic breaks",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<p>a</p>\n<hr />\n<hr />\n",
+    "markdown": "a\n\n***\n\n- - -\n",
+    "name": "thematic-break"
+  },
+  {
+    "category": "escapes",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<p>*not em* # [x] \\</p>\n",
+    "markdown": "\\*not em\\* \\# \\[x\\] \\\\\n",
+    "name": "escapes"
+  },
+  {
+    "category": "autolinks",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<p><a href=\"https://example.com\">https://example.com</a> <a href=\"http://www.example.com\">www.example.com</a> <a href=\"mailto:a@b.example\">a@b.example</a></p>\n",
+    "markdown": "<https://example.com> www.example.com a@b.example\n",
+    "name": "autolinks"
+  },
+  {
+    "category": "strikethrough",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<p><del>gone</del> <del>kept</del></p>\n",
+    "markdown": "~~gone~~ ~kept~\n",
+    "name": "strikethrough"
+  },
+  {
+    "category": "fenced code",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<pre><code class=\"language-rust\">fn main() {}\n</code></pre>\n<pre><code>&lt;b&gt;raw&lt;/b&gt;\n</code></pre>\n",
+    "markdown": "```rust\nfn main() {}\n```\n\n~~~\n<b>raw</b>\n~~~\n",
+    "name": "fenced-code"
+  },
+  {
+    "category": "indented code",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<pre><code>indented &lt;code&gt;\nsecond\n</code></pre>\n",
+    "markdown": "    indented <code>\n    second\n",
+    "name": "indented-code"
+  },
+  {
+    "category": "GFM tables",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<table>\n<thead>\n<tr>\n<th align=\"left\">a</th>\n<th align=\"right\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"left\"><code>x|y</code></td>\n<td align=\"right\"><strong>z</strong></td>\n</tr>\n</tbody>\n</table>\n",
+    "markdown": "| a | b |\n| :- | -: |\n| `x\\|y` | **z** |\n",
+    "name": "gfm-table"
+  },
+  {
+    "category": "raw HTML",
+    "diagnostics": [
+      "raw-html-escaped",
+      "raw-html-escaped"
+    ],
+    "extension": ".md",
+    "extensions": [],
+    "html": "&lt;script&gt;alert(1)&lt;/script&gt;\n&lt;div onclick=&quot;x()&quot;&gt;hi&lt;/div&gt;\n",
+    "markdown": "<script>alert(1)</script>\n\n<div onclick=\"x()\">hi</div>\n",
+    "name": "raw-html-block"
+  },
+  {
+    "category": "raw HTML",
+    "diagnostics": [
+      "raw-html-escaped",
+      "raw-html-escaped"
+    ],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<p>a &lt;img src=x onerror=alert(1)&gt; b &lt;!-- note --&gt;</p>\n",
+    "markdown": "a <img src=x onerror=alert(1)> b <!-- note -->\n",
+    "name": "raw-html-inline"
+  },
+  {
+    "category": "raw HTML",
+    "diagnostics": [
+      "unsafe-url-removed",
+      "unsafe-url-removed"
+    ],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<p><a href=\"\">js</a> <img src=\"\" alt=\"d\" /> <a href=\"https://example.com\">ok</a></p>\n",
+    "markdown": "[js](javascript:alert(1)) ![d](data:text/html,x) [ok](https://example.com)\n",
+    "name": "dangerous-urls"
+  },
+  {
+    "category": "no reinterpretation",
+    "diagnostics": [
+      "raw-html-escaped"
+    ],
+    "extension": ".md",
+    "extensions": [],
+    "html": "&lt;!-- markright: 0.1 --&gt;\n<p>::include{src=&quot;a.mrk&quot;}\n:file[Board]{src=&quot;b.pdf&quot;}\n::chart{x=&quot;1&quot;}</p>\n",
+    "markdown": "<!-- markright: 0.1 -->\n::include{src=\"a.mrk\"}\n:file[Board]{src=\"b.pdf\"}\n::chart{x=\"1\"}\n",
+    "name": "md-extension-text"
+  },
+  {
+    "category": "no reinterpretation",
+    "diagnostics": [],
+    "extension": ".md",
+    "extensions": [],
+    "html": "<pre><code class=\"language-markright-js\" data-meta=\"id=&quot;calc&quot;\">1+1\n</code></pre>\n",
+    "markdown": "```markright-js id=\"calc\"\n1+1\n```\n",
+    "name": "md-extension-fence"
+  },
+  {
+    "category": "extensions",
+    "diagnostics": [],
+    "extension": ".mrk",
+    "extensions": [],
+    "html": "&lt;!-- markright: 0.1 --&gt;\n<h1>Title</h1>\n",
+    "markdown": "<!-- markright: 0.1 -->\n# Title\n",
+    "name": "mrk-marker"
+  },
+  {
+    "category": "extensions",
+    "diagnostics": [],
+    "extension": ".mrk",
+    "extensions": [
+      "include"
+    ],
+    "html": "<p>::include{src=&quot;./part.mrk#snippet=intro&quot; headingOffset=&quot;1&quot;}</p>\n",
+    "markdown": "::include{src=\"./part.mrk#snippet=intro\" headingOffset=\"1\"}\n",
+    "name": "mrk-include"
+  },
+  {
+    "category": "extensions",
+    "diagnostics": [],
+    "extension": ".mrk",
+    "extensions": [
+      "file-card"
+    ],
+    "html": "<p>See :file[Board]{src=&quot;./a}b.pdf&quot; display=&quot;card&quot;} here.</p>\n",
+    "markdown": "See :file[Board]{src=\"./a}b.pdf\" display=\"card\"} here.\n",
+    "name": "mrk-file-card"
+  },
+  {
+    "category": "extensions",
+    "diagnostics": [],
+    "extension": ".mrk",
+    "extensions": [
+      "snippet"
+    ],
+    "html": "<p>:::snippet{id=&quot;intro&quot;}\nBody <em>text</em>\n:::</p>\n",
+    "markdown": ":::snippet{id=\"intro\"}\nBody *text*\n:::\n",
+    "name": "mrk-snippet"
+  },
+  {
+    "category": "extensions",
+    "diagnostics": [],
+    "extension": ".mrk",
+    "extensions": [
+      "data",
+      "script"
+    ],
+    "html": "<pre><code class=\"language-markright-data\" data-meta=\"id=&quot;rates&quot;\">{&quot;a&quot;: 1}\n</code></pre>\n<pre><code class=\"language-markright-js\" data-meta=\"id=&quot;total&quot; inputs=&quot;rates&quot;\">return 1\n</code></pre>\n",
+    "markdown": "```markright-data id=\"rates\"\n{\"a\": 1}\n```\n\n```markright-js id=\"total\" inputs=\"rates\"\nreturn 1\n```\n",
+    "name": "mrk-data-script"
+  },
+  {
+    "category": "unknown extensions",
+    "diagnostics": [
+      "unknown-extension"
+    ],
+    "extension": ".mrk",
+    "extensions": [],
+    "html": "<p>Intro</p>\n<p>::chart{src=&quot;x.csv&quot;}</p>\n<p>Outro</p>\n",
+    "markdown": "Intro\n\n::chart{src=\"x.csv\"}\n\nOutro\n",
+    "name": "mrk-unknown-block"
+  },
+  {
+    "category": "unknown extensions",
+    "diagnostics": [
+      "unknown-extension"
+    ],
+    "extension": ".mrk",
+    "extensions": [],
+    "html": "<p>A :badge[New]{color=&quot;red&quot;} label.</p>\n",
+    "markdown": "A :badge[New]{color=\"red\"} label.\n",
+    "name": "mrk-unknown-inline"
+  },
+  {
+    "category": "unknown extensions",
+    "diagnostics": [
+      "unknown-extension"
+    ],
+    "extension": ".mrk",
+    "extensions": [],
+    "html": "<pre><code class=\"language-markright-sql\" data-meta=\"id=&quot;q&quot;\">select 1\n</code></pre>\n",
+    "markdown": "```markright-sql id=\"q\"\nselect 1\n```\n",
+    "name": "mrk-unknown-fence"
+  },
+  {
+    "category": "unknown extensions",
+    "diagnostics": [
+      "invalid-include"
+    ],
+    "extension": ".mrk",
+    "extensions": [],
+    "html": "<p>::include{src=&quot;a&quot; headingOffset=&quot;9&quot;}</p>\n",
+    "markdown": "::include{src=\"a\" headingOffset=\"9\"}\n",
+    "name": "mrk-invalid-include"
+  },
+  {
+    "category": "unknown extensions",
+    "diagnostics": [
+      "invalid-file-card"
+    ],
+    "extension": ".mrk",
+    "extensions": [],
+    "html": "<p>:file[Board]{src=&quot;a&quot; size=&quot;big&quot;}</p>\n",
+    "markdown": ":file[Board]{src=\"a\" size=\"big\"}\n",
+    "name": "mrk-invalid-card"
+  },
+  {
+    "category": "unknown extensions",
+    "diagnostics": [
+      "unclosed-extension-fence"
+    ],
+    "extension": ".mrk",
+    "extensions": [],
+    "html": "<pre><code class=\"language-markright-js\" data-meta=\"id=&quot;x&quot;\">never closed\n\nmore text\n</code></pre>\n",
+    "markdown": "```markright-js id=\"x\"\nnever closed\n\nmore text\n",
+    "name": "mrk-unclosed-fence"
+  },
+  {
+    "category": "unknown extensions",
+    "diagnostics": [
+      "unclosed-snippet"
+    ],
+    "extension": ".mrk",
+    "extensions": [],
+    "html": "<p>:::snippet{id=&quot;a&quot;}\ntext</p>\n",
+    "markdown": ":::snippet{id=\"a\"}\ntext\n",
+    "name": "mrk-unclosed-snippet"
+  },
+  {
+    "category": "unknown extensions",
+    "diagnostics": [
+      "duplicate-id"
+    ],
+    "extension": ".mrk",
+    "extensions": [
+      "data",
+      "data"
+    ],
+    "html": "<pre><code class=\"language-markright-data\" data-meta=\"id=&quot;a&quot;\">1\n</code></pre>\n<pre><code class=\"language-markright-data\" data-meta=\"id=&quot;a&quot;\">2\n</code></pre>\n",
+    "markdown": "```markright-data id=\"a\"\n1\n```\n\n```markright-data id=\"a\"\n2\n```\n",
+    "name": "mrk-duplicate-id"
+  },
+  {
+    "category": "extensions",
+    "diagnostics": [],
+    "extension": ".mrk",
+    "extensions": [],
+    "html": "<p>::include{src=&quot;x&quot;}</p>\n<p><code>::include{src=&quot;y&quot;}</code></p>\n<pre><code>::include{src=&quot;z&quot;}\n</code></pre>\n<blockquote>\n<p>::include{src=&quot;w&quot;}</p>\n</blockquote>\n",
+    "markdown": "\\::include{src=\"x\"}\n\n`::include{src=\"y\"}`\n\n    ::include{src=\"z\"}\n\n> ::include{src=\"w\"}\n",
+    "name": "mrk-not-directives"
+  },
+  {
+    "category": "extensions",
+    "diagnostics": [
+      "unsupported-format-version",
+      "raw-html-escaped"
+    ],
+    "extension": ".mrk",
+    "extensions": [],
+    "html": "&lt;!-- markright: 0.2 --&gt;\n<p>::include{src=&quot;x&quot;}</p>\n",
+    "markdown": "<!-- markright: 0.2 -->\n::include{src=\"x\"}\n",
+    "name": "mrk-bad-marker"
+  },
+  {
+    "category": "extensions",
+    "diagnostics": [],
+    "extension": ".mrk",
+    "extensions": [
+      "include",
+      "file-card"
+    ],
+    "html": "<p>::include{src=&quot;a&quot;}\n:file[F]{src=&quot;b&quot;}</p>\n",
+    "markdown": "﻿::include{src=\"a\"}\r\n:file[F]{src=\"b\"}\r\n",
+    "name": "mrk-crlf-bom"
+  }
+]
