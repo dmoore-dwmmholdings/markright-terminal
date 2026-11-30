@@ -136,7 +136,7 @@ pub fn content_hash(data: &[u8]) -> u64 {
     h
 }
 
-fn join_rel(dir: &str, name: &str) -> String {
+pub(super) fn join_rel(dir: &str, name: &str) -> String {
     if dir.is_empty() {
         name.to_owned()
     } else {
@@ -756,7 +756,7 @@ impl Collection {
         }
     }
 
-    fn move_to(
+    pub(super) fn move_to(
         &self,
         op: &'static str,
         rel: &str,
