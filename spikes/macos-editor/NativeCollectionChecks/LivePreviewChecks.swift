@@ -280,8 +280,68 @@ private struct LiveFixture {
     print("PASS workspace live editor: default live mode, Markdown kind from .md, exact typed bytes saved, source/live/reading switching without revisions or writes")
 }
 
+/// Workspace media (MRK-70): an image in the document's collection shows
+/// below its block, a web image is refused without a fetch, and neither the
+/// source nor the file changes.
+@MainActor private func checkWorkspaceMediaPreview() async throws {
+    let fixture = try LiveFixture()
+    defer { fixture.remove() }
+    let store = CollectionStore(root: fixture.root)
+    let workspace = MacCollectionWorkspaceModel(store: store, mediaRoot: fixture.root)
+    let original = "![a](p.png)\n\n![b](https://example.invalid/x.png)\n\nend\n"
+    _ = await workspace.createCollection("Live")
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 3, bitsPerSample: 8,
+                                  samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+    guard let png = bitmap?.representation(using: .png, properties: [:]) else { throw LiveCheckFailure("Cannot make PNG") }
+    _ = await workspace.createDocument(name: "Media.md", source: original)
+    guard let session = workspace.session else {
+        throw LiveCheckFailure("Media workspace session missing: \(String(describing: workspace.errorMessage))")
+    }
+    // Written after the document opens: CollectionStore (shared with iOS)
+    // refuses a collection that holds a non-document file. Follow-up.
+    try png.write(to: fixture.document("p.png"))
+    try liveRequire(workspace.mediaScope(for: session.document) != nil, "Workspace gave no media scope")
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+    window.contentView = container
+    let root = NSHostingView(rootView: MacCollectionWorkspace(model: workspace, allowsSourceCopyExportPresentation: false))
+    root.frame = container.bounds
+    root.autoresizingMask = [.width, .height]
+    container.addSubview(root)
+    defer {
+        if let text = liveFindSource(root) { text.onTextStateChanged = nil; text.delegate = nil }
+        window.contentView = nil
+        window.close()
+    }
+    try await liveWait("workspace media editor") {
+        root.layoutSubtreeIfNeeded(); return !workspace.isBusy && liveFindSource(root) != nil
+    }
+    guard let text = liveFindSource(root), let coordinator = text.delegate as? MacSourceEditor.Coordinator else {
+        throw LiveCheckFailure("Workspace editor has no coordinator")
+    }
+    text.setSelectedRange(NSRange(location: (original as NSString).length, length: 0))
+    try await liveWait("media items") { coordinator.media?.items.count == 2 }
+    guard let items = coordinator.media?.items else { throw LiveCheckFailure("No media overlay") }
+    try liveRequire(items[0].target == "p.png" && items[0].content == .image(NSSize(width: 4, height: 3)),
+                    "Collection image not shown: \(items[0])")
+    try liveRequire(items[1].content == .refused(.remote), "Web image not refused: \(items[1])")
+    try liveRequire(items[0].frame.minY < items[1].frame.minY && items[0].frame.height > 0, "Media frames out of order")
+    try liveRequire(SourceSelection.sameText(text.string, original), "Media display changed the source")
+    let disk = try Data(contentsOf: fixture.document("Media.md"))
+    try liveRequire(disk == Data(original.utf8), "Media display changed the file")
+
+    // A caret inside the first image block makes it literal: its view goes.
+    text.setSelectedRange(NSRange(location: 2, length: 0))
+    try await liveWait("active image block") { coordinator.media?.items.map(\.target) == ["https://example.invalid/x.png"] }
+    print("PASS workspace media preview: collection image shown below its block, web image refused without fetch, active block literal, source and file unchanged")
+}
+
 @MainActor func runLivePreviewEditorChecks() async throws {
     try liveRequire(MarkrightCore.abiVersion == MarkrightCore.expectedABIVersion, "Core ABI version mismatch")
     try await checkHostedLiveEditor()
     try await checkWorkspaceLiveEditor()
+    try await checkWorkspaceMediaPreview()
 }

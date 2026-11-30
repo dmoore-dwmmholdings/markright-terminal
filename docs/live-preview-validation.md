@@ -71,18 +71,20 @@ Before this change, the host also restyled the whole text on each key.
 
 | Construct | Active unit | Inactive display |
 | :- | :- | :- |
-| Paragraph text, emphasis, links, images | Touched lines (plus a multi-line inline construct) | Markers hidden, roles styled |
+| Paragraph text, emphasis, links, images | Touched lines (plus a multi-line inline construct) | Markers hidden, roles styled; a paragraph of images shows them below it (MRK-70) |
 | ATX heading | Line | `#` markers hidden, heading font |
 | Setext heading | Text and underline lines | Underline hidden, heading font |
 | Fenced code | Whole block, fences included | Fences dimmed, body monospaced |
-| Table | Whole table | Literal, monospaced (grid rendering is a follow-up) |
+| Table (GFM, and typed tables in .mrk) | Whole table | Grid: pipes line up, header bold, delimiters dimmed (MRK-70) |
 | Raw HTML | Whole block | Literal, monospaced |
-| Include, script, data block (.mrk) | Whole directive | Literal, monospaced, no inner styling |
+| Include (.mrk) | Whole directive | Literal, monospaced; a short excerpt of the included file shows below it (MRK-70) |
+| Script, data block (.mrk) | Whole directive | Literal, monospaced, no inner styling |
 
 ## Evidence (2026-11-30, Mac, Xcode 27.2, Swift 6.4.2)
 
 | Check | Result |
 | :- | :- |
+| MRK-70 re-run: `cargo test` (all suites; 17 live-preview, 11 media, 9 session tests incl. randomized media edits), `swift test` (11 bridge, 19 live-preview incl. 7 media), iOS simulator `build-for-testing` | Pass |
 | `cargo test` (core, all suites; 17 live-preview tests incl. C ABI round trip and header check; 8 session tests: incremental equals full over typed, ambiguous, replaced and 1,200 random edits, plus the ABI 2 round trip and header) | Pass |
 | `cargo clippy --all-targets` | Pass, no warnings |
 | XCFramework build (macOS arm64+x86_64, iOS arm64, iOS simulator arm64) | Pass |
@@ -130,7 +132,44 @@ run `bridge/apple/build-core-xcframework.sh --host-only` first.
 | `run-native-collection-checks.py`: all 22 groups, warnings as errors | Pass |
 | New group: hosted live editor (keystroke emphasis without caret jumps, active line revealed, source/live/reading switching through SwiftUI, programmatic restyle, undo/redo, marked-text pause) | Pass |
 | New group: workspace live editor (default live, `.md` kind, exact typed bytes saved, mode switches make no revision or write) | Pass |
-| `xcodegen` + `xcodebuild` Debug app build with the bridge package, warnings as errors, private DerivedData | Pass |
+| `xcodegen` + `xcodebuild` Debug app build with the bridge package, warnings as errors, private DerivedData | Pass (re-run for MRK-70) |
+| New group (MRK-70): workspace media (collection image shown below its block, web image refused without a fetch, active block literal, source and file unchanged) | Pass |
+
+## Tables, images and includes (MRK-70, ABI 3)
+
+The core adds display roles. The text is never changed: the grid and the
+media are attributes and overlay views only, so copy, find, undo and the
+saved file see the source.
+
+- Tables. `TablePipe`, `TableHeader` and `TableDelimiter` style the
+  cells. `TablePad(n)` sits after a cell's last character and asks for
+  `n` extra columns, so every pipe of a column lines up. Mac and iOS add
+  the pad as `.kern` of `n` monospaced space widths. GFM tables, tables
+  without outer pipes, escaped `\|` and valid typed tables (`.mrk`) are
+  covered; an invalid typed table stays literal. The active table shows
+  no grid. Table syntax follows what is merged; profile versioning is
+  unchanged while decision MRK-16 is open.
+- Images and includes. `ImageTarget` and `IncludeTarget` mark the path
+  as written. `MediaBlock(n)` marks a whole inactive block with `n`
+  shown items (at most 8). Reference-style and escaped destinations get
+  no target. A block that holds the caret is literal and has no
+  `MediaBlock`.
+- `mrk_snippet_range` (C) and `MarkrightCore.snippetRange` (Swift) find a
+  unique `snippet` by id, in UTF-16, for include excerpts.
+- `LivePreviewMediaScope` reads files for the preview. It refuses URLs
+  with a scheme, `//host`, absolute and `~` paths, `..` that leaves the
+  collection, hidden names and symbolic links (each component opened
+  with `O_NOFOLLOW`), and files of other types or too large. It never
+  uses the network. An include shows the first 12 lines; the included
+  file's own includes and images are not read.
+- `LivePreviewMediaOverlay` (AppKit) puts an image view, an excerpt or a
+  short refusal reason in the space the styler reserves below each media
+  block (`Theme.mediaBlockHeight`, 0 by default, so iOS is unchanged).
+- The Mac app passes a scope for the open document's collection. Known
+  limit: `CollectionStore` refuses a collection folder that holds a
+  non-document file, so an image must be added after the document is
+  open. This is a store follow-up, not a display change.
+
 
 ## Open gates
 
@@ -141,8 +180,11 @@ run `bridge/apple/build-core-xcframework.sh --host-only` first.
   iOS app (MRK-68). The Mac checks are offscreen and programmatic; an
   attended run with a real keyboard, IME and VoiceOver is still open.
 - Windows and Linux (MRK-R8 on all platforms) are not started.
-- Table grid rendering, image loading and include resolution are display
-  follow-ups.
+- Tables, images and includes display on Mac (MRK-70). The iOS app
+  (MRK-68) gets the grid through the shared styler but has no media
+  overlay yet. Windows and Linux are not started.
+- A collection folder with images in it cannot be opened by the
+  research store yet (see MRK-70 above).
 - MRK-R8 stays open until these gates close.
 
 ## Reproduce

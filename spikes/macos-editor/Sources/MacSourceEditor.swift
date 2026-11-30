@@ -231,6 +231,9 @@ struct MacSourceEditor: NSViewRepresentable {
     /// read-only. Every mode changes attributes only, never the source text.
     var mode: PreviewMode = .source
     var kind: DocumentKind = .markright
+    /// Where images and includes are read from (MRK-70). Nil shows none
+    /// and reserves no space.
+    var mediaScope: LivePreviewMediaScope? = nil
     let onChange: @MainActor (String, Bool, NSRange) -> Void
 
     /// Reading mode is a read-only view of the same source.
@@ -245,11 +248,15 @@ struct MacSourceEditor: NSViewRepresentable {
 
     /// Source mode keeps the monospaced source face; live and reading use the
     /// proportional preview face with monospaced code.
-    static func styler(for mode: PreviewMode) -> LivePreviewStyler {
+    static func styler(for mode: PreviewMode, showsMedia: Bool = false) -> LivePreviewStyler {
         var theme = LivePreviewTheme(size: NSFont.systemFontSize)
         if mode == .source { theme.font = theme.codeFont }
+        if showsMedia { theme.mediaBlockHeight = mediaItemHeight }
         return LivePreviewStyler(theme: theme)
     }
+
+    /// Height reserved for each image or include excerpt (MRK-70).
+    static let mediaItemHeight: CGFloat = 160
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -286,7 +293,7 @@ struct MacSourceEditor: NSViewRepresentable {
             if let text { coordinator?.report(text) }
         }
         scroll.documentView = text
-        context.coordinator.attachPreview(to: text, mode: mode, kind: kind)
+        context.coordinator.attachPreview(to: text, mode: mode, kind: kind, mediaScope: mediaScope)
         return scroll
     }
 
@@ -296,13 +303,14 @@ struct MacSourceEditor: NSViewRepresentable {
         text.setAccessibilityLabel(accessibilityLabel)
         context.coordinator.isApplying = true
         let replaced = Self.apply(text, value: value, selection: selection, isEditable: allowsEditing)
-        context.coordinator.updatePreview(mode: mode, kind: kind, textReplaced: replaced)
+        context.coordinator.updatePreview(mode: mode, kind: kind, mediaScope: mediaScope, textReplaced: replaced)
         context.coordinator.isApplying = false
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
         guard let text = scroll.documentView as? NSTextView else { return }
         coordinator.finishComposition(text)
+        coordinator.detachMedia()
         coordinator.preview = nil
         (text as? MacSourceTextView)?.onTextStateChanged = nil
         text.delegate = nil
@@ -334,21 +342,64 @@ struct MacSourceEditor: NSViewRepresentable {
 
         init(onChange: @escaping @MainActor (String, Bool, NSRange) -> Void) { self.onChange = onChange }
 
-        func attachPreview(to text: NSTextView, mode: PreviewMode, kind: DocumentKind) {
-            preview = LivePreviewTextController(textView: text, kind: kind, mode: mode, styler: MacSourceEditor.styler(for: mode))
+        /// Places images and include excerpts below their blocks (MRK-70).
+        var media: LivePreviewMediaOverlay?
+        private var mediaScope: LivePreviewMediaScope?
+        private var frameObserver: NSObjectProtocol?
+
+        func attachPreview(to text: NSTextView, mode: PreviewMode, kind: DocumentKind, mediaScope: LivePreviewMediaScope?) {
+            self.mediaScope = mediaScope
+            preview = LivePreviewTextController(
+                textView: text, kind: kind, mode: mode,
+                styler: MacSourceEditor.styler(for: mode, showsMedia: mediaScope != nil))
+            setMedia(mediaScope, text: text)
         }
 
         /// A programmatic `string` replacement posts no change notification,
-        /// so restyle here; a mode or kind change restyles once.
-        func updatePreview(mode: PreviewMode, kind: DocumentKind, textReplaced: Bool) {
+        /// so restyle here; a mode, kind or media change restyles once.
+        func updatePreview(mode: PreviewMode, kind: DocumentKind, mediaScope: LivePreviewMediaScope?, textReplaced: Bool) {
             guard let preview else { return }
-            if preview.mode != mode || preview.kind != kind {
+            let mediaChanged = (mediaScope != nil) != (self.mediaScope != nil)
+            if mediaScope != self.mediaScope {
+                self.mediaScope = mediaScope
+                setMedia(mediaScope, text: preview.textView)
+            }
+            if preview.mode != mode || preview.kind != kind || mediaChanged {
                 preview.kind = kind
-                preview.styler = MacSourceEditor.styler(for: mode)
+                preview.styler = MacSourceEditor.styler(for: mode, showsMedia: mediaScope != nil)
                 preview.mode = mode
             } else if textReplaced {
                 preview.restyle()
             }
+        }
+
+        private func setMedia(_ scope: LivePreviewMediaScope?, text: NSTextView) {
+            guard let scope else {
+                detachMedia()
+                return
+            }
+            if let media {
+                media.scope = scope
+                return
+            }
+            let overlay = LivePreviewMediaOverlay(textView: text, scope: scope, itemHeight: MacSourceEditor.mediaItemHeight)
+            media = overlay
+            preview?.onApply = { [weak overlay] in overlay?.update($0) }
+            text.postsFrameChangedNotifications = true
+            frameObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification, object: text, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.media?.update(self?.preview?.preview) }
+            }
+            overlay.update(preview?.preview)
+        }
+
+        func detachMedia() {
+            if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
+            frameObserver = nil
+            preview?.onApply = nil
+            media?.update(nil)
+            media = nil
         }
 
         func textDidChange(_ notification: Notification) {
