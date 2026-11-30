@@ -13,3 +13,6 @@ spikes/desktop/build/
 spikes/.build/
 spikes/.swiftpm/
 core/target/
+
+service/firebase/*debug.log
+service/firebase/.firebase/
