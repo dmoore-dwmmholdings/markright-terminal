@@ -339,12 +339,34 @@ actor CollectionStore {
             guard result.count < limit else {
                 throw documents ? CollectionStoreError.documentLimit : CollectionStoreError.collectionLimit
             }
+            if documents, !hasDocumentExtension(name) {
+                // Non-document files (for example images) are ignored for listing.
+                // Hidden, reserved and unsafe names and non-regular entries (symlinks,
+                // directories, FIFOs) are still refused.
+                try validateName(name)
+                try checkAssetType(name, in: directory)
+                continue
+            }
             try validateName(name, document: documents)
             try checkType(name, in: directory, directoryExpected: !documents)
             guard keys.insert(collisionKey(name)).inserted else { throw CollectionStoreError.collision(name) }
             result.append(name)
         }
         return result.sorted { collisionKey($0) < collisionKey($1) }
+    }
+
+    private func hasDocumentExtension(_ name: String) -> Bool {
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
+        return ["md", "mrk"].contains(name[name.index(after: dot)...].lowercased())
+    }
+
+    private func checkAssetType(_ name: String, in directory: Int32) throws {
+        var info = stat()
+        guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw failure("inspect entry") }
+        let kind = info.st_mode & mode_t(S_IFMT)
+        // Folders keep their historical refusal (no nested asset folders yet).
+        if kind == mode_t(S_IFDIR) { throw CollectionStoreError.invalidName(name) }
+        guard kind == mode_t(S_IFREG) else { throw CollectionStoreError.unsafeEntry(name) }
     }
 
     private func checkType(_ name: String, in directory: Int32, directoryExpected: Bool) throws {
