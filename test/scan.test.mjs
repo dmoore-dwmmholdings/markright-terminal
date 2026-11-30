@@ -20,3 +20,12 @@ test('unknown directives preserve text and diagnostic',()=>{let r=scan('::future
 test('invalid attributes and unclosed script reject predictably',()=>{assert.equal(scan('```markright-data id="x" inputs="y"\n{}\n```').diagnostics[0].code,'invalid-fence-attributes');assert.equal(scan('```markright-js id="x"\nwhile(true){}').diagnostics[0].code,'unclosed-extension-fence');});
 test('quota counts utf8 bytes rather than code units',()=>assert.throws(()=>scan('😀',{maxBytes:3}),RangeError));
 test('trailing newline is optional',()=>assert.equal(scan('::include{src="x"}').nodes[0].end,18));
+test('markright-table fence is a table node, not unknown (MRK-58)',()=>{
+ const s='```markright-table id="t" columns="a:string,n:integer"\n| a | n |\n|---|---|\n| x | 1 |\n```\n';
+ const r=scan(s);assert.equal(r.diagnostics.length,0);assert.deepEqual(r.nodes.map(x=>x.type),['table']);
+ assert.equal(r.nodes[0].id,'t');assert.deepEqual(r.nodes[0].columns,[{name:'a',type:'string'},{name:'n',type:'integer'}]);
+ assert.equal(s.slice(r.nodes[0].contentStart,r.nodes[0].contentEnd),'| a | n |\n|---|---|\n| x | 1 |\n');
+ assert.equal(scan('```markright-table id="t"\n```').diagnostics[0].code,'invalid-fence-attributes');
+ assert.equal(scan('```markright-table id="t" columns="a:float"\n```').diagnostics[0].code,'invalid-fence-attributes');
+ assert.equal(scan('```markright-data id="t"\n{}\n```\n```markright-table id="t" columns="a:string"\n```').diagnostics[0].code,'duplicate-id');
+});

@@ -1,0 +1,44 @@
+rules_version = '2';
+// MRK-31 (MRK-R19): Cloud Storage rules for encrypted, content-addressed blobs.
+// Emulator-tested only. Never deploy without the MRK-29 provisioning gate.
+// Clients upload ciphertext envelopes to an immutable staging object. The trusted
+// finalizer (Admin SDK) checks digest/length/generation, copies the object to
+// blobs/{digest} and writes verifiedBlobs/{digest} in Firestore.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function validId(v) { return v is string && v.matches('^[A-Za-z0-9_-]{1,128}$'); }
+    function owner(t) { return request.auth != null && request.auth.uid == t; }
+    function activeDevice(t) {
+      return owner(t) && validId(request.auth.token.device)
+        && firestore.get(/databases/(default)/documents/tenants/$(t)/devices/$(request.auth.token.device)).data.status == 'active';
+    }
+    function quota(t) { return firestore.get(/databases/(default)/documents/tenants/$(t)/service/quota).data; }
+    // Hard cap independent of the per-tenant quota record: 32 MiB per envelope.
+    function withinLimits(t, size) {
+      return size > 0 && size <= 33554432
+        && quota(t).suspended == false
+        && size <= quota(t).maxObjectBytes
+        && quota(t).bytesUsed + size <= quota(t).bytesLimit;
+    }
+
+    match /tenants/{t}/collections/{c}/staging/{op} {
+      allow read, update, delete: if false;
+      // `create` only matches a new object in production; replacing one is `update`, denied.
+      allow create: if activeDevice(t) && validId(c) && validId(op)
+        && withinLimits(t, request.resource.size)
+        && request.resource.contentType == 'application/octet-stream'
+        && request.resource.metadata.keys().hasOnly(['digest', 'device'])
+        && request.resource.metadata.keys().hasAll(['digest', 'device'])
+        && request.resource.metadata.digest.matches('^[0-9a-f]{64}$')
+        && request.resource.metadata.device == request.auth.token.device;
+    }
+
+    match /tenants/{t}/collections/{c}/blobs/{digest} {
+      allow get: if activeDevice(t);
+      allow list: if false;
+      allow write: if false;
+    }
+
+    match /{all=**} { allow read, write: if false; }
+  }
+}

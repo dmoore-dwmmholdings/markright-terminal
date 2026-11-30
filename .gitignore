@@ -16,3 +16,6 @@ core/target/
 bridge/apple/build/
 bridge/apple/.build/
 bridge/apple/.swiftpm/
+
+service/firebase/*debug.log
+service/firebase/.firebase/

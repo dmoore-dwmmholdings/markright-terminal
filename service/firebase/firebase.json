@@ -1,0 +1,14 @@
+{
+  "firestore": { "rules": "firestore.rules" },
+  "storage": { "rules": "storage.rules" },
+  "emulators": {
+    "singleProjectMode": true,
+    "ui": { "enabled": false },
+    "firestore": { "host": "127.0.0.1", "port": 9460 },
+    "storage": { "host": "127.0.0.1", "port": 9461 },
+    "hub": { "host": "127.0.0.1", "port": 9462 },
+    "logging": { "host": "127.0.0.1", "port": 9463 },
+    "eventarc": { "host": "127.0.0.1", "port": 9464 },
+    "tasks": { "host": "127.0.0.1", "port": 9465 }
+  }
+}

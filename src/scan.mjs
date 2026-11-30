@@ -24,7 +24,16 @@ export function scan(source, {extension = '.mrk', maxBytes = 1048576} = {}) {
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
       const info = open[2].trim();
       fence = {char: open[1][0], length: open[1].length, node: null};
-      if (/^markright-(data|js)(?:\s|$)/.test(info)) {
+      if (/^markright-table(?:\s|$)/.test(info)) {
+        // Shape only: row/cell validation is core diagnostics (MRK-16, core/src/data.rs).
+        const m = info.match(/^markright-table id="([A-Za-z][A-Za-z0-9_-]*)" columns="([A-Za-z][A-Za-z0-9_-]*:(?:string|integer|decimal|boolean)(?:,[A-Za-z][A-Za-z0-9_-]*:(?:string|integer|decimal|boolean))*)"$/);
+        if (!m) emit('invalid-fence-attributes', loc.line, loc.start, loc.end);
+        else {
+          if (ids.has(m[1])) emit('duplicate-id', loc.line, loc.start, loc.end);
+          ids.add(m[1]);
+          fence.node = {type: 'table', id: m[1], columns: m[2].split(',').map(c => { const [name, type] = c.split(':'); return {name, type}; }), inputs: [], ...loc, contentStart: end};
+        }
+      } else if (/^markright-(data|js)(?:\s|$)/.test(info)) {
         const m = info.match(/^(markright-data|markright-js) id="([A-Za-z][A-Za-z0-9_-]*)"(?: inputs="([A-Za-z][A-Za-z0-9_-]*(?:,[A-Za-z][A-Za-z0-9_-]*)*)")?$/);
         if (!m || (m[1] === 'markright-data' && m[3])) emit('invalid-fence-attributes', ...[loc.line, loc.start, loc.end]);
         else {

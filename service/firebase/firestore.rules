@@ -1,0 +1,117 @@
+rules_version = '2';
+// MRK-31 (MRK-R19): Firestore rules for opt-in Markright sync.
+// Emulator-tested only. Never deploy without the MRK-29 provisioning gate.
+// Trusted services (finalizer, device activation, epoch rotation, purge) use the
+// Admin SDK and bypass these rules; every client path below fails closed.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function validId(v) { return v is string && v.matches('^[A-Za-z0-9_-]{1,128}$'); }
+    function owner(t) { return request.auth != null && request.auth.uid == t; }
+    // The device id is a custom claim minted by the trusted enrollment service.
+    function tokenDevice() { return request.auth.token.device; }
+    function deviceRecord(t) { return get(/databases/$(database)/documents/tenants/$(t)/devices/$(tokenDevice())); }
+    function activeDevice(t) {
+      return owner(t) && validId(tokenDevice()) && deviceRecord(t).data.status == 'active';
+    }
+    function quota(t) { return get(/databases/$(database)/documents/tenants/$(t)/service/quota).data; }
+    function canWrite(t) { return activeDevice(t) && quota(t).suspended == false; }
+
+    match /tenants/{t}/devices/{d} {
+      // A pending device may read its own record to learn it was activated.
+      allow get: if owner(t) && (activeDevice(t) || (validId(tokenDevice()) && d == tokenDevice()));
+      allow list: if activeDevice(t);
+      allow write: if false;
+    }
+
+    match /tenants/{t}/service/{doc} {
+      allow read: if activeDevice(t);
+      allow write: if false;
+    }
+
+    match /tenants/{t}/enrollments/{d} {
+      allow get: if owner(t) && (activeDevice(t) || (validId(tokenDevice()) && d == tokenDevice()));
+      allow list: if activeDevice(t);
+      allow create: if owner(t) && validId(d) && tokenDevice() == d
+        && quota(t).suspended == false
+        && !exists(/databases/$(database)/documents/tenants/$(t)/devices/$(d))
+        && request.resource.data.keys().hasOnly(['publicKey', 'challenge', 'createdAt'])
+        && request.resource.data.keys().hasAll(['publicKey', 'challenge', 'createdAt'])
+        && request.resource.data.publicKey is string
+        && request.resource.data.publicKey.matches('^[A-Za-z0-9_-]{43}$')
+        && validId(request.resource.data.challenge)
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /tenants/{t}/collections/{c} {
+      function epochDoc(e) { return /databases/$(database)/documents/tenants/$(t)/collections/$(c)/epochs/$(e); }
+      function revisionDoc(r) { return /databases/$(database)/documents/tenants/$(t)/collections/$(c)/revisions/$(r); }
+      function verifiedDoc(d) { return /databases/$(database)/documents/tenants/$(t)/collections/$(c)/verifiedBlobs/$(d); }
+      function currentEpoch(e) { return validId(e) && get(epochDoc(e)).data.status == 'current'; }
+      function validRevision(r) {
+        return r.keys().hasOnly(['document', 'parent', 'blob', 'tombstone', 'epoch'])
+          && r.keys().hasAll(['document', 'parent', 'blob', 'tombstone', 'epoch'])
+          && validId(r.document) && r.tombstone is bool && currentEpoch(r.epoch)
+          && (r.parent == null || (validId(r.parent) && get(revisionDoc(r.parent)).data.document == r.document))
+          && ((r.tombstone && r.blob == null) || (!r.tombstone && r.blob is string && r.blob.matches('^[0-9a-f]{64}$')));
+      }
+      function publishable(document, expected) {
+        let revision = get(revisionDoc(request.resource.data.revision)).data;
+        return request.resource.data.keys().hasOnly(['revision'])
+          && validId(request.resource.data.revision) && validId(document)
+          && revision.document == document && revision.parent == expected
+          && (revision.tombstone || get(verifiedDoc(revision.blob)).data.complete == true);
+      }
+
+      match /epochs/{e} {
+        allow read: if activeDevice(t);
+        allow write: if false;
+      }
+      match /revisions/{revision} {
+        allow read: if activeDevice(t);
+        allow create: if canWrite(t) && validId(c) && validId(revision) && validRevision(request.resource.data);
+        // Lost-acknowledgment retry: identical bytes only.
+        allow update: if canWrite(t) && request.resource.data == resource.data;
+        allow delete: if false;
+      }
+      match /heads/{document} {
+        allow read: if activeDevice(t);
+        allow create: if canWrite(t) && publishable(document, null);
+        allow update: if canWrite(t) && (request.resource.data == resource.data || publishable(document, resource.data.revision));
+        allow delete: if false;
+      }
+      match /verifiedBlobs/{digest} {
+        allow read: if activeDevice(t);
+        // Only the trusted finalizer writes completion records.
+        allow write: if false;
+      }
+      // A wrapped key may go to a pending enrollment or an active device, never a revoked one.
+      function targetMayReceive(target) {
+        return exists(/databases/$(database)/documents/tenants/$(t)/devices/$(target))
+          ? get(/databases/$(database)/documents/tenants/$(t)/devices/$(target)).data.status == 'active'
+          : exists(/databases/$(database)/documents/tenants/$(t)/enrollments/$(target));
+      }
+      match /keyEnvelopes/{id} {
+        // Each wrapped epoch key is readable only by the device it was wrapped for.
+        allow get: if activeDevice(t) && resource.data.device == tokenDevice();
+        allow list: if false;
+        allow create: if canWrite(t)
+          && request.resource.data.keys().hasOnly(['device', 'epoch', 'envelope', 'approvedBy'])
+          && request.resource.data.keys().hasAll(['device', 'epoch', 'envelope', 'approvedBy'])
+          && validId(request.resource.data.device) && validId(request.resource.data.epoch)
+          && id == request.resource.data.device + '.' + request.resource.data.epoch
+          && request.resource.data.approvedBy == tokenDevice()
+          && request.resource.data.device != tokenDevice()
+          && currentEpoch(request.resource.data.epoch)
+          && request.resource.data.envelope is string
+          && request.resource.data.envelope.size() >= 16 && request.resource.data.envelope.size() <= 2048
+          && request.resource.data.envelope.matches('^[A-Za-z0-9_-]+$')
+          && targetMayReceive(request.resource.data.device);
+        allow update: if canWrite(t) && request.resource.data == resource.data;
+        allow delete: if false;
+      }
+    }
+
+    match /{document=**} { allow read, write: if false; }
+  }
+}
