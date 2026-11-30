@@ -29,6 +29,7 @@ mod index;
 mod preview;
 mod rename;
 mod resolve;
+mod static_export;
 
 pub use extract::{DocumentFacts, FoundReference, ReferenceKind, document_facts};
 pub use include::{
@@ -44,3 +45,7 @@ pub use preview::{
 };
 pub use rename::{RecoveredRename, ReferenceEdit, RenamePolicy, RenameReport, UnresolvedReference};
 pub use resolve::{Note, ResolveError, Resolved, Target, relative_path, resolve_target};
+pub use static_export::{
+    ComputedContent, ComputedOutput, ComputedState, ExportNote, ExportOptions, FrozenResult,
+    FrozenResults, ScriptFingerprint, StaticExport, script_fingerprints,
+};

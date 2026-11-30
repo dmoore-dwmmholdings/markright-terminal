@@ -40,6 +40,10 @@ use comrak::nodes::{Ast, AstNode, LineColumn, NodeValue};
 use super::extract::{FoundReference, ReferenceKind, plain_text};
 use super::index::{ExternalGrants, Lookup, ReferenceIndex, ReferenceStatus, check};
 use super::resolve::{Spelling, Target, encode_path, parent_of, relative_path, resolve_target};
+use super::static_export::{
+    ExportState, INCLUDE_CLOSE_MARKDOWN, embed_images, freeze_scripts, include_error_markdown,
+    include_open_markdown, markdown_blocks, prepare_html, sanitize_markdown,
+};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::document::{Document, ExtensionKind, ParseError, ParseOptions};
 use crate::profile::DocumentKind;
@@ -238,6 +242,22 @@ impl Collection {
         root_text: &str,
         limits: IncludeLimits,
     ) -> Result<Composition, ParseError> {
+        self.compose_with(index, grants, root, root_text, limits, None)
+            .map(|(c, _, _)| c)
+    }
+
+    /// [`Collection::compose`] with optional export hooks. In Markdown
+    /// export mode the second value is the flattened Markdown and the
+    /// composition's HTML is empty.
+    pub(super) fn compose_with<'e>(
+        &self,
+        index: &ReferenceIndex,
+        grants: &ExternalGrants,
+        root: &str,
+        root_text: &str,
+        limits: IncludeLimits,
+        export: Option<ExportState<'e>>,
+    ) -> Result<(Composition, String, Option<ExportState<'e>>), ParseError> {
         let max = ParseOptions::default().max_bytes;
         if root_text.len() > max {
             return Err(ParseError::TooLarge {
@@ -271,6 +291,7 @@ impl Collection {
             namespaces: comrak::Anchorizer::new(),
             stack: vec![(root.to_owned(), None)],
             included_bytes: 0,
+            export,
         };
         c.inclusions.push(Inclusion {
             parent: None,
@@ -293,31 +314,50 @@ impl Collection {
                 queue.push_back(id.clone());
             }
         }
-        let adapter = HeadingIds(Mutex::new(queue));
-        let mut plugins = comrak::options::Plugins::default();
-        plugins.render.heading_adapter = Some(&adapter);
         let mut html = String::new();
-        comrak::format_html_with_plugins(tree, &c.options, &mut html, &plugins)
-            .expect("writing to a String cannot fail");
+        let mut markdown = String::new();
+        let markdown_mode = c.export.as_ref().is_some_and(|e| e.markdown);
+        if markdown_mode {
+            if let Some(state) = c.export.as_mut() {
+                sanitize_markdown(c.arena, &c.options, tree, state);
+            }
+            comrak::format_commonmark(tree, &c.options, &mut markdown)
+                .expect("writing to a String cannot fail");
+        } else {
+            if let Some(state) = c.export.as_mut() {
+                prepare_html(c.arena, tree);
+                embed_images(c.arena, tree, c.collection, c.lookup, c.grants, root, state);
+            }
+            let adapter = HeadingIds(Mutex::new(queue));
+            let mut plugins = comrak::options::Plugins::default();
+            plugins.render.heading_adapter = Some(&adapter);
+            comrak::format_html_with_plugins(tree, &c.options, &mut html, &plugins)
+                .expect("writing to a String cannot fail");
+        }
         let Composer {
             inclusions,
             anchors,
             mut diagnostics,
             dependencies,
+            export,
             ..
         } = c;
         diagnostics.sort_by(|a, b| {
             (a.inclusion, a.diagnostic.span.start).cmp(&(b.inclusion, b.diagnostic.span.start))
         });
-        Ok(Composition {
-            root: root.to_owned(),
-            root_hash: content_hash(root_text.as_bytes()),
-            html,
-            inclusions,
-            anchors,
-            diagnostics,
-            dependencies,
-        })
+        Ok((
+            Composition {
+                root: root.to_owned(),
+                root_hash: content_hash(root_text.as_bytes()),
+                html,
+                inclusions,
+                anchors,
+                diagnostics,
+                dependencies,
+            },
+            markdown,
+            export,
+        ))
     }
 }
 
@@ -374,7 +414,7 @@ fn blank(bytes: &mut [u8], s: usize, e: usize) {
 
 type Key = (String, Option<String>);
 
-struct Composer<'a, 'c> {
+struct Composer<'a, 'c, 'e> {
     arena: &'a comrak::Arena<'a>,
     options: comrak::Options<'static>,
     collection: &'c Collection,
@@ -395,6 +435,8 @@ struct Composer<'a, 'c> {
     namespaces: comrak::Anchorizer,
     stack: Vec<Key>,
     included_bytes: usize,
+    /// Static export hooks (MRK-17); `None` for previews.
+    export: Option<ExportState<'e>>,
 }
 
 /// An `::include` found in a unit, by source line.
@@ -405,7 +447,7 @@ struct Directive {
     span: Span,
 }
 
-impl<'a> Composer<'a, '_> {
+impl<'a> Composer<'a, '_, '_> {
     fn node(&self, value: NodeValue) -> &'a AstNode<'a> {
         self.arena.alloc(AstNode::new(RefCell::new(Ast::new(
             value,
@@ -491,6 +533,19 @@ impl<'a> Composer<'a, '_> {
         let text = String::from_utf8(bytes).expect("only whole characters are replaced");
         let tree = comrak::parse_document(self.arena, &text, &self.options);
         self.adjust(tree, path, source, &lines, inclusion);
+        if let Some(state) = self.export.as_mut() {
+            freeze_scripts(
+                self.arena,
+                &self.options,
+                tree,
+                path,
+                kind,
+                source,
+                region,
+                &lines,
+                state,
+            );
+        }
 
         let placeholders: Vec<(usize, &'a AstNode<'a>)> = tree
             .children()
@@ -640,8 +695,16 @@ impl<'a> Composer<'a, '_> {
             "<p class=\"mr-include-error\" data-mr-code=\"{code}\">Not included: {}</p>\n",
             escape(&message)
         );
+        let markdown = self
+            .export
+            .as_ref()
+            .is_some_and(|e| e.markdown)
+            .then(|| include_error_markdown(code, &message));
         self.diag(path, inclusion, code, Severity::Error, d.span, message);
-        vec![self.node(NodeValue::Raw(html))]
+        match markdown {
+            Some(md) => markdown_blocks(self.arena, &self.options, &md),
+            None => vec![self.node(NodeValue::Raw(html))],
+        }
     }
 
     fn include(&mut self, path: &str, d: &Directive, parent: usize) -> Vec<&'a AstNode<'a>> {
@@ -895,9 +958,26 @@ impl<'a> Composer<'a, '_> {
             " data-mr-line=\"{}\" data-mr-inclusion=\"{id}\">\n",
             lines.line_of(region.0)
         ));
-        let mut out = vec![self.node(NodeValue::Raw(open))];
+        let markdown = self.export.as_ref().is_some_and(|e| e.markdown);
+        let mut out = if markdown {
+            markdown_blocks(
+                self.arena,
+                &self.options,
+                &include_open_markdown(&file, snippet.as_deref(), lines.line_of(region.0), id),
+            )
+        } else {
+            vec![self.node(NodeValue::Raw(open))]
+        };
         out.extend(sub.children());
-        out.push(self.node(NodeValue::Raw("</div>\n".into())));
+        if markdown {
+            out.extend(markdown_blocks(
+                self.arena,
+                &self.options,
+                INCLUDE_CLOSE_MARKDOWN,
+            ));
+        } else {
+            out.push(self.node(NodeValue::Raw("</div>\n".into())));
+        }
         for n in &out {
             n.detach();
         }

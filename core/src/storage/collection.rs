@@ -437,10 +437,19 @@ impl Collection {
     /// Read one document. A missing file is `NotFound`.
     pub fn read_document(&self, rel: &str) -> StorageResult<Vec<u8>> {
         let loc = self.locate_document("read", rel)?;
-        self.read_at(&loc, rel)
+        self.read_at(&loc, rel, MAX_DOCUMENT_BYTES)
     }
 
-    fn read_at(&self, loc: &Location, rel: &str) -> StorageResult<Vec<u8>> {
+    /// Read any regular file of the collection (an asset or a document),
+    /// at most `limit` bytes, with the same path, folder and symbolic link
+    /// checks as [`Collection::read_document`]. Used by exports and
+    /// bundles.
+    pub fn read_file(&self, rel: &str, limit: u64) -> StorageResult<Vec<u8>> {
+        let loc = self.locate("read", rel)?;
+        self.read_at(&loc, rel, limit)
+    }
+
+    fn read_at(&self, loc: &Location, rel: &str, limit: u64) -> StorageResult<Vec<u8>> {
         let info = self
             .fs
             .entry(&loc.abs)
@@ -465,7 +474,7 @@ impl Collection {
             }
         }
         self.fs
-            .read(&loc.abs, MAX_DOCUMENT_BYTES)
+            .read(&loc.abs, limit)
             .map_err(|e| self.io_err("read", rel, &e))
     }
 
@@ -646,7 +655,7 @@ impl Collection {
             ));
         }
         let loc = self.locate_document(op, rel)?;
-        let current = match self.read_at(&loc, rel) {
+        let current = match self.read_at(&loc, rel, MAX_DOCUMENT_BYTES) {
             Ok(b) => Some(b),
             Err(e) if e.kind == K::NotFound => None,
             Err(e) => return Err(StorageError { operation: op, ..e }),
