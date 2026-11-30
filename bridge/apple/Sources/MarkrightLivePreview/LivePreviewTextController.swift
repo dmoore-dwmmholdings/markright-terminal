@@ -19,12 +19,18 @@ public typealias PlatformTextView = UITextView
 ///
 /// On macOS it observes the view's notifications. On iOS, call
 /// `textDidChange()` and `selectionDidChange()` from the view's delegate.
+///
+/// Each restyle parses once and, after the first, restyles only the ranges
+/// whose display changed (MRK-69). The controller watches the text
+/// storage's edits to know what the host changed. If the host replaces the
+/// view's text storage, or changes attributes in a way the storage does not
+/// report, call `invalidate()`.
 @MainActor
 public final class LivePreviewTextController: NSObject {
     public let textView: PlatformTextView
     public var kind: DocumentKind
     public var mode: PreviewMode { didSet { restyle() } }
-    public var styler: LivePreviewStyler { didSet { restyle() } }
+    public var styler: LivePreviewStyler { didSet { invalidate() } }
 
     /// The last applied preview, or nil after an error.
     public private(set) var preview: LivePreview?
@@ -34,6 +40,10 @@ public final class LivePreviewTextController: NSObject {
     public private(set) var restyleCount = 0
 
     private var isApplying = false
+    private let session = LivePreviewSession()
+    /// The hull of host edits since the last restyle, in current UTF-16
+    /// units. Our own attribute changes are not counted.
+    private var pendingEdit: NSRange?
 
     public init(
         textView: PlatformTextView,
@@ -53,6 +63,38 @@ public final class LivePreviewTextController: NSObject {
             self, selector: #selector(selectionChanged(_:)),
             name: NSTextView.didChangeSelectionNotification, object: textView)
         #endif
+        if let storage {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(storageEdited(_:)),
+                name: NSTextStorage.didProcessEditingNotification, object: storage)
+        }
+        restyle()
+    }
+
+    @objc private func storageEdited(_ note: Notification) {
+        guard !isApplying, let storage = note.object as? NSTextStorage else { return }
+        let edited = storage.editedRange
+        guard edited.location != NSNotFound else { return }
+        let delta = storage.changeInLength
+        // Move the earlier pending range into the new coordinates, then
+        // take the hull with this edit.
+        let oldEnd = NSMaxRange(edited) - delta
+        func moved(_ x: Int) -> Int {
+            x <= edited.location ? x : x >= oldEnd ? x + delta : NSMaxRange(edited)
+        }
+        if let pending = pendingEdit {
+            let start = min(moved(pending.location), edited.location)
+            let end = max(moved(NSMaxRange(pending)), NSMaxRange(edited))
+            pendingEdit = NSRange(location: start, length: end - start)
+        } else {
+            pendingEdit = edited
+        }
+    }
+
+    /// Forget what is on screen and restyle the whole text.
+    public func invalidate() {
+        session.reset()
+        pendingEdit = nil
         restyle()
     }
 
@@ -99,20 +141,28 @@ public final class LivePreviewTextController: NSObject {
 
         let source = storage.string
         let selection = self.selection
+        let edited = pendingEdit
+        pendingEdit = nil
         let result: LivePreview
+        let restyle: PreviewRestyle
         do {
-            result = try MarkrightCore.livePreview(source: source, kind: kind, mode: mode, selection: selection)
+            (result, restyle) = try session.update(
+                source: source, kind: kind, mode: mode, selection: selection, edited: edited)
             lastError = nil
         } catch {
-            // Fail closed to plain source; the text is never changed.
+            // Fail closed to plain source; the text is never changed. The
+            // session has reset, so the next success restyles everything.
             lastError = error
             result = LivePreview(mode: .source, active: nil, decorations: [])
+            restyle = PreviewRestyle(ranges: [], changed: [], isFull: true)
         }
         preview = lastError == nil ? result : nil
 
-        storage.beginEditing()
-        styler.apply(result, to: storage)
-        storage.endEditing()
+        if restyle.isFull || !restyle.ranges.isEmpty {
+            storage.beginEditing()
+            styler.apply(result, restyle: restyle, to: storage)
+            storage.endEditing()
+        }
         restyleCount += 1
 
         textView.typingAttributes = styler.theme.baseAttributes

@@ -18,7 +18,13 @@ pub struct Span {
 pub struct LineIndex {
     starts: Vec<usize>,
     len: usize,
+    /// `(byte, utf16)` at char boundaries about every `UTF16_STEP` bytes, so
+    /// `span` maps offsets without counting from the start (MRK-69). Empty
+    /// for ASCII sources, where both offsets are equal.
+    utf16: Vec<(usize, usize)>,
 }
+
+const UTF16_STEP: usize = 64;
 
 impl LineIndex {
     pub fn new(source: &str) -> Self {
@@ -38,10 +44,36 @@ impl LineIndex {
             }
             i += 1;
         }
+        let mut utf16 = vec![];
+        if !source.is_ascii() {
+            utf16.push((0, 0));
+            let mut u = 0;
+            let mut next = UTF16_STEP;
+            for (b, c) in source.char_indices() {
+                if b >= next {
+                    utf16.push((b, u));
+                    next = b + UTF16_STEP;
+                }
+                u += c.len_utf16();
+            }
+        }
         LineIndex {
             starts,
             len: bytes.len(),
+            utf16,
         }
+    }
+
+    /// UTF-16 offset of a byte offset in the indexed source. Panics on an
+    /// offset that is not a scalar boundary, as `span` documents.
+    fn utf16_at(&self, source: &str, byte: usize) -> usize {
+        assert!(source.is_char_boundary(byte), "scalar boundary");
+        if self.utf16.is_empty() {
+            return byte;
+        }
+        let i = self.utf16.partition_point(|&(b, _)| b <= byte) - 1;
+        let (b, u) = self.utf16[i];
+        u + source[b..byte].encode_utf16().count()
     }
 
     /// Number of physical lines (a trailing line ending starts an empty line).
@@ -105,8 +137,8 @@ impl LineIndex {
             line: self.line_of(start),
             start,
             end,
-            utf16_start: utf16_offset(source, start).expect("scalar boundary"),
-            utf16_end: utf16_offset(source, end).expect("scalar boundary"),
+            utf16_start: self.utf16_at(source, start),
+            utf16_end: self.utf16_at(source, end),
         }
     }
 }
@@ -141,5 +173,22 @@ mod tests {
             assert_eq!(utf16_offset(s, b), None);
         }
         assert_eq!(utf16_offset(s, s.len()), Some(6));
+    }
+
+    #[test]
+    fn indexed_utf16_offsets_match_counting() {
+        let mut s = String::new();
+        for i in 0..400 {
+            s.push_str(if i % 3 == 0 {
+                "a\u{1F600}é\r\n"
+            } else {
+                "plain text line\n"
+            });
+        }
+        let ix = LineIndex::new(&s);
+        for b in (0..=s.len()).filter(|&b| s.is_char_boundary(b)) {
+            let span = ix.span(&s, b, b);
+            assert_eq!(Some(span.utf16_start), utf16_offset(&s, b), "byte {b}");
+        }
     }
 }

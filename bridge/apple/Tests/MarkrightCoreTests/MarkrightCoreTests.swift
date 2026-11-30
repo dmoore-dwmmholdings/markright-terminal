@@ -70,4 +70,44 @@ final class MarkrightCoreTests: XCTestCase {
             source: "", kind: .markright, mode: .live, selection: NSRange(location: 0, length: 0))
         XCTAssertTrue(preview.decorations.isEmpty)
     }
+
+    /// MRK-69: a session reports only the ranges to restyle, and its
+    /// preview equals the stateless one.
+    func testSessionReportsChangedRanges() throws {
+        let session = LivePreviewSession()
+        var source = "a *em* b\nnext\n\n**c**"
+        let end = NSRange(location: (source as NSString).length, length: 0)
+        let first = try session.update(source: source, kind: .markright, mode: .live, selection: end)
+        XCTAssertTrue(first.restyle.isFull)
+        XCTAssertEqual(first.restyle.changed, first.preview.decorations)
+
+        source.insert("x", at: source.index(source.startIndex, offsetBy: 10))
+        let caret = NSRange(location: 11, length: 0)
+        let next = try session.update(
+            source: source, kind: .markright, mode: .live, selection: caret,
+            edited: NSRange(location: 10, length: 1))
+        XCTAssertFalse(next.restyle.isFull)
+        XCTAssertTrue(next.restyle.ranges.contains { NSLocationInRange(10, $0) })
+        XCTAssertEqual(
+            next.preview,
+            try MarkrightCore.livePreview(source: source, kind: .markright, mode: .live, selection: caret))
+        for d in next.restyle.changed {
+            XCTAssertTrue(next.restyle.ranges.contains { NSIntersectionRange($0, d.range).length > 0 })
+        }
+
+        let same = try session.update(source: source, kind: .markright, mode: .live, selection: caret)
+        XCTAssertTrue(same.restyle.ranges.isEmpty)
+
+        // An error resets the session: the next update is full.
+        XCTAssertThrowsError(try session.update(
+            source: source, kind: .markright, mode: .live, selection: NSRange(location: 99, length: 0)))
+        XCTAssertThrowsError(try session.update(
+            source: source, kind: .markright, mode: .live, selection: caret,
+            edited: NSRange(location: NSNotFound, length: 0))) { error in
+            XCTAssertEqual(error as? PreviewError, .invalidArgument)
+        }
+        XCTAssertTrue(try session.update(source: source, kind: .markright, mode: .live, selection: caret).restyle.isFull)
+        session.reset()
+        XCTAssertTrue(try session.update(source: source, kind: .markright, mode: .live, selection: caret).restyle.isFull)
+    }
 }

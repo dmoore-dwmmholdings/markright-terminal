@@ -6,6 +6,8 @@
  * - A result is owned by the core; free it once with mrk_preview_free.
  * - No call unwinds across the ABI. Errors are the status codes below.
  * - Offsets are zero-based, half-open UTF-16 code units.
+ * - ABI 2 (MRK-69): sessions report the ranges to restyle. One parse per
+ *   request.
  */
 #ifndef MARKRIGHT_CORE_H
 #define MARKRIGHT_CORE_H
@@ -14,7 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MRK_ABI_VERSION 1
+#define MRK_ABI_VERSION 2
 
 #define MRK_STATUS_OK 0
 #define MRK_STATUS_INVALID_ARGUMENT 1
@@ -23,6 +25,8 @@
 #define MRK_STATUS_INVALID_SELECTION 4
 #define MRK_STATUS_TOO_MANY_DECORATIONS 5
 #define MRK_STATUS_INTERNAL 6
+
+#define MRK_NO_EDIT UINT32_MAX
 
 #define MRK_KIND_MARKDOWN 0
 #define MRK_KIND_MARKRIGHT 1
@@ -68,7 +72,13 @@ typedef struct MrkActive {
     uint32_t end;
 } MrkActive;
 
+typedef struct MrkRange {
+    uint32_t start;
+    uint32_t end;
+} MrkRange;
+
 typedef struct MrkPreview MrkPreview;
+typedef struct MrkSession MrkSession;
 
 typedef bool (*MrkCancelFn)(void *context);
 
@@ -83,5 +93,22 @@ MrkActive mrk_preview_active(const MrkPreview *preview);
 size_t mrk_preview_count(const MrkPreview *preview);
 const MrkDecoration *mrk_preview_decorations(const MrkPreview *preview);
 void mrk_preview_free(MrkPreview *preview);
+
+/* Restyle ranges. A stateless result covers the whole source. */
+size_t mrk_preview_range_count(const MrkPreview *preview);
+const MrkRange *mrk_preview_ranges(const MrkPreview *preview);
+bool mrk_preview_is_full(const MrkPreview *preview);
+size_t mrk_preview_changed_count(const MrkPreview *preview);
+const MrkDecoration *mrk_preview_changed(const MrkPreview *preview);
+
+/* Sessions (ABI 2). One session per text view, used from one thread. */
+MrkSession *mrk_session_new(void);
+void mrk_session_reset(MrkSession *session);
+void mrk_session_free(MrkSession *session);
+int32_t mrk_session_update(MrkSession *session, const uint8_t *source, size_t len,
+                           uint32_t kind, uint32_t mode,
+                           uint32_t selection_start, uint32_t selection_end,
+                           uint32_t edit_start, uint32_t edit_end,
+                           MrkCancelFn cancel, void *context, MrkPreview **out);
 
 #endif
