@@ -1,5 +1,7 @@
 //! Name and relative-path rules. Names are validated, never rewritten.
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::DocumentKind;
 
 /// Longest file name, in UTF-8 bytes, on the target file systems.
@@ -7,9 +9,39 @@ pub const MAX_NAME_BYTES: usize = 255;
 /// Deepest folder nesting the storage layer walks.
 pub const MAX_DEPTH: usize = 32;
 
-const WINDOWS_RESERVED: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+/// Device names Windows reserves with any extension (`CON.md` is `CON`).
+/// The superscript-digit ports are reserved too.
+const WINDOWS_RESERVED: [&str; 30] = [
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "CONIN$",
+    "CONOUT$",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "COM\u{b9}",
+    "COM\u{b2}",
+    "COM\u{b3}",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "LPT\u{b9}",
+    "LPT\u{b2}",
+    "LPT\u{b3}",
 ];
 
 /// Why a name is refused, or `None` when it is allowed. Hidden names
@@ -88,10 +120,28 @@ pub fn split_ext(name: &str) -> (&str, &str) {
     }
 }
 
-/// Case-insensitive comparison used for collisions. Case-insensitive
-/// volumes (APFS default, NTFS) treat these names as the same file.
+/// Comparison key for collisions: Unicode NFC, then lower case, then NFC
+/// again. Case-insensitive volumes (APFS default, NTFS) and
+/// normalization-insensitive volumes (APFS, HFS+) treat names with the same
+/// key as one file; case-sensitive volumes (ext4, case-sensitive APFS) do
+/// not, so two such names in one folder are a portability collision. The
+/// name on disk is never rewritten; this key is only compared.
+pub fn fold_key(name: &str) -> String {
+    name.nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .nfc()
+        .collect()
+}
+
+/// Unicode NFC form of a name or path, for normalization-only comparison.
+pub fn nfc(name: &str) -> String {
+    name.nfc().collect()
+}
+
+/// Case- and normalization-insensitive comparison used for collisions.
 pub fn same_name(a: &str, b: &str) -> bool {
-    a == b || a.to_lowercase() == b.to_lowercase()
+    a == b || fold_key(a) == fold_key(b)
 }
 
 /// Names of in-flight temporary files written by this layer.

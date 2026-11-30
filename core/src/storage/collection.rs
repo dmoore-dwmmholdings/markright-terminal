@@ -109,7 +109,7 @@ struct Location {
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn unique_token() -> String {
+pub(super) fn unique_token() -> String {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -332,7 +332,7 @@ impl Collection {
         let taken: HashSet<String> = self
             .names_in(op, dir, dir_rel)?
             .into_iter()
-            .map(|n| n.to_lowercase())
+            .map(|n| name::fold_key(&n))
             .collect();
         for n in 1..10_000u32 {
             let candidate = if n == 1 {
@@ -348,7 +348,7 @@ impl Collection {
                     p,
                 ));
             }
-            if !taken.contains(&candidate.to_lowercase()) {
+            if !taken.contains(&name::fold_key(&candidate)) {
                 return Ok(candidate);
             }
         }
@@ -367,7 +367,7 @@ impl Collection {
     /// Write a staged temporary file with `stage`, then publish it at
     /// `dir/name` without replacing anything (hard link, then unlink the
     /// temporary name).
-    fn publish_new(
+    pub(super) fn publish_new(
         &self,
         op: &'static str,
         rel: &str,
@@ -413,7 +413,7 @@ impl Collection {
     /// Atomically replace `target` with `data`: staged temporary file,
     /// `fsync`, then rename over the old file. Before the rename the old
     /// file is untouched; after it the new bytes are complete.
-    fn publish_replace(
+    pub(super) fn publish_replace(
         &self,
         op: &'static str,
         rel: &str,
@@ -777,6 +777,9 @@ impl Collection {
         let durable = self.relink(op, rel, &from, &to)?;
         // A pending recovery journal follows its document.
         let _ = self.move_journal(rel, new_rel);
+        // The document keeps its stable ID (MRK-R7). Best effort: a later
+        // `sync_manifest` repairs a manifest this could not update.
+        self.note_moved(rel, new_rel);
         Ok(Committed {
             value: new_rel.to_owned(),
             durable,
@@ -801,9 +804,9 @@ impl Collection {
     }
 
     /// Metadata sub-folder, created on first use.
-    fn metadata_dir(&self, op: &'static str, sub: &str) -> StorageResult<PathBuf> {
+    pub(super) fn metadata_dir(&self, op: &'static str, sub: &str) -> StorageResult<PathBuf> {
         let mut dir = self.root.clone();
-        for part in [METADATA_DIR, sub] {
+        for part in [METADATA_DIR, sub].into_iter().filter(|p| !p.is_empty()) {
             dir.push(part);
             match self.fs.entry(&dir) {
                 Ok(i) if i.kind == EntryKind::Dir => continue,
@@ -830,7 +833,7 @@ impl Collection {
     }
 
     /// Path of an existing metadata sub-folder, if any.
-    fn existing_metadata_dir(&self, sub: &str) -> Option<PathBuf> {
+    pub(super) fn existing_metadata_dir(&self, sub: &str) -> Option<PathBuf> {
         let dir = self.root.join(METADATA_DIR).join(sub);
         match self.fs.entry(&dir) {
             Ok(i) if i.kind == EntryKind::Dir => Some(dir),
@@ -875,6 +878,7 @@ impl Collection {
                 return Err(e);
             }
         };
+        self.note_deleted(rel, &id);
         Ok(Committed {
             value: TrashEntry {
                 id,
@@ -994,6 +998,7 @@ impl Collection {
         let durable = self.relink(op, &dest_rel, &from, &to)?;
         let _ = self.fs.remove_file(&entry_dir.join("record"));
         let _ = self.fs.remove_dir(&entry_dir);
+        self.note_restored(id, &dest_rel);
         Ok(Committed {
             value: dest_rel,
             durable,
@@ -1010,6 +1015,18 @@ impl Collection {
     ) -> StorageResult<Committed<String>> {
         let op = "attach asset";
         let shown = source.display().to_string();
+        // A symbolic link is never followed into the collection (MRK-R7
+        // AC2): the person picks the real file.
+        if let Ok(info) = self.fs.entry(source)
+            && info.kind == EntryKind::Symlink
+        {
+            return Err(StorageError::new(
+                K::Symlink,
+                op,
+                &shown,
+                "the file is a link",
+            ));
+        }
         let file_name = match preferred_name {
             Some(n) => n.to_owned(),
             None => source
