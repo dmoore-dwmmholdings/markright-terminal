@@ -20,6 +20,7 @@ mod document;
 mod export;
 mod profile;
 mod source;
+pub mod storage;
 
 pub use data::{
     Cell, Column, ColumnType, DataBlock, DataError, DataErrorKind, DataLimits, DataLookupError,
