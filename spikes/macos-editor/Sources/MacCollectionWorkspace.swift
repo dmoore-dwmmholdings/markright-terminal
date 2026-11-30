@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import MarkrightCore
 import Observation
 import SwiftUI
 
@@ -7,6 +8,8 @@ import SwiftUI
     let store: CollectionStore
     let sourceCopyExport = SourceCopyExportModel()
     var showsSourcePreview = false
+    /// Editor display mode (MRK-R8): source, live preview or reading.
+    var editorMode: PreviewMode = .live
     private(set) var collections: [String] = []
     private(set) var selectedCollection: String?
     private(set) var documents: [String] = []
@@ -462,7 +465,7 @@ struct MacCollectionWorkspace: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Native collection and recovery prototype").font(.headline)
-                Text("App-owned files on this Mac · No sync. Optional partial preview supports inline formatting; tables and code fences remain source. Linked assets are not copied.")
+                Text("App-owned files on this Mac · No sync. The editor shows source, live preview or a read-only reading view; tables and code fences stay literal. Linked assets are not copied.")
                     .font(.body).fixedSize(horizontal: false, vertical: true)
                 Text(model.status).font(.body).accessibilityIdentifier("mac-document-status")
                 if let message = model.operationMessage { Text(message).font(.body).textSelection(.enabled) }
@@ -490,7 +493,17 @@ struct MacCollectionWorkspace: View {
                 .accessibilityIdentifier("export-source-copy")
                 .disabled(model.isBusy || model.hasNamingDialog || model.recoveryCloseRequested || model.sourceCopyExport.isPending ||
                           model.session == nil || model.session?.model.composing == true || model.session?.isChangingDestination == true)
-            Toggle("Live preview", isOn: $model.showsSourcePreview)
+            Picker("Editor mode", selection: $model.editorMode) {
+                Text("Source").tag(PreviewMode.source)
+                Text("Live").tag(PreviewMode.live)
+                Text("Reading").tag(PreviewMode.reading)
+            }
+            .pickerStyle(.segmented)
+            .help("Source shows plain source. Live hides syntax outside the lines you edit. Reading is read-only.")
+            .accessibilityIdentifier("editor-mode-picker")
+            .disabled(model.session == nil || model.isBusy || model.hasNamingDialog || model.recoveryCloseRequested ||
+                      model.sourceCopyExport.isPending || model.session?.model.composing == true)
+            Toggle("Preview panel", isOn: $model.showsSourcePreview)
                 .accessibilityIdentifier("live-preview-toggle")
                 .disabled(model.session == nil || model.isBusy || model.hasNamingDialog || model.recoveryCloseRequested ||
                           model.sourceCopyExport.isPending || model.session?.model.composing == true)
@@ -586,7 +599,10 @@ struct MacCollectionWorkspace: View {
                 let generation = session.model.editingGeneration
                 HSplitView {
                     MacSourceEditor(value: session.model.documentSource, selection: session.model.documentSelection,
-                                    isEditable: !model.isBusy && !model.hasNamingDialog) { value, composing, selection in
+                                    isEditable: !model.isBusy && !model.hasNamingDialog,
+                                    accessibilityLabel: model.editorMode == .reading ? "Document reading view" : "Document source",
+                                    mode: model.editorMode,
+                                    kind: MacSourceEditor.kind(forFileName: session.document.name)) { value, composing, selection in
                         guard model.session?.id == session.id else { return }
                         let revision = session.model.sourceRevision
                         let wasComposing = session.model.composing

@@ -2,8 +2,8 @@
 
 This is the first slice of MRK-R8: the shared Rust projection, the C ABI
 and Swift bridge (ADR 0006 decision 3), and an attribute-only text
-controller for AppKit and UIKit. It does not yet put the controller in a
-shipping app.
+controller for AppKit and UIKit. MRK-67 puts the controller in the Mac
+research app editor (see "Mac app editor" below).
 
 ## Design
 
@@ -97,12 +97,49 @@ through a private pasteboard; `moveDown`, `moveToEndOfDocument` and
 selection-extending moves; source and reading modes; and the
 accessibility value and selected range.
 
+## Mac app editor (MRK-67)
+
+The native collection workspace in `spikes/macos-editor` now hosts the
+controller in its `NSTextView` source editor.
+
+- A segmented **Editor mode** control in the toolbar selects Source, Live
+  or Reading. Live is the default. The control is disabled while text is
+  composing, while a dialog is open and while the workspace is busy.
+- Source mode uses the monospaced source face and no decorations. Live
+  hides syntax outside the active unit. Reading previews every line and
+  makes the view read-only but selectable.
+- The document kind comes from the filename: `.md` is Markdown, any other
+  extension is Markright.
+- Mode changes and restyles change attributes only. They do not create a
+  source revision, schedule a save or write to disk. Open and save keep
+  using the workspace's existing `CollectionStore` path, so MRK-18's
+  `core/src/storage` is not linked into the app.
+- A programmatic source replacement (open, restore) posts no text-change
+  notification, so the editor restyles it explicitly. Ordinary typing and
+  selection changes restyle through the controller's own observers.
+- The companion side panel from MRK-46 is still available. Its toolbar
+  toggle is now named **Preview panel**.
+
+Build: the Xcode project (`project.yml`) adds the bridge as a local Swift
+package. The native check runner compiles the two bridge modules with
+`swiftc` and links the core's macOS slice. Both need the XCFramework, so
+run `bridge/apple/build-core-xcframework.sh --host-only` first.
+
+| Check (2026-11-30, Mac, arm64) | Result |
+| :- | :- |
+| `run-native-collection-checks.py`: all 22 groups, warnings as errors | Pass |
+| New group: hosted live editor (keystroke emphasis without caret jumps, active line revealed, source/live/reading switching through SwiftUI, programmatic restyle, undo/redo, marked-text pause) | Pass |
+| New group: workspace live editor (default live, `.md` kind, exact typed bytes saved, mode switches make no revision or write) | Pass |
+| `xcodegen` + `xcodebuild` Debug app build with the bridge package, warnings as errors, private DerivedData | Pass |
+
 ## Open gates
 
 - Real OS input methods (MRK-55) and VoiceOver (MRK-54) are owner gates
   under ADR 0006. The tests here use programmatic marked text and the
   accessibility API only.
-- The controller is not yet wired into the Mac research app or an iOS app.
+- The controller is in the Mac research app (MRK-67) but not yet in an
+  iOS app (MRK-68). The Mac checks are offscreen and programmatic; an
+  attended run with a real keyboard, IME and VoiceOver is still open.
 - Windows and Linux (MRK-R8 on all platforms) are not started.
 - Table grid rendering, image loading and include resolution are display
   follow-ups.
