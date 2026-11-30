@@ -14,6 +14,7 @@ fn kind_name(k: &ExtensionKind) -> &'static str {
         ExtensionKind::Include { .. } => "include",
         ExtensionKind::Snippet { .. } => "snippet",
         ExtensionKind::Data { .. } => "data",
+        ExtensionKind::Table { .. } => "table",
         ExtensionKind::Script { .. } => "script",
     }
 }
