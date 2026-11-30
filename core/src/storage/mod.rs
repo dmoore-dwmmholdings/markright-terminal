@@ -30,6 +30,7 @@ pub mod fs;
 mod identity;
 mod journal;
 pub mod name;
+mod references;
 mod session;
 
 use std::path::{Path, PathBuf};
@@ -47,6 +48,13 @@ pub use identity::{
     find_collisions, new_id, valid_id,
 };
 pub use journal::{Recoveries, RecoveryEntry};
+pub use references::{
+    Anchor, BundleOptions, BundlePlan, Composition, CompositionCache, DocumentFacts,
+    DocumentReferences, ExternalGrants, FoundReference, GrantError, IncludeDiagnostic,
+    IncludeLimits, Inclusion, Note, RecoveredRename, Reference, ReferenceEdit, ReferenceIndex,
+    ReferenceKind, ReferenceStatus, RenamePolicy, RenameReport, ResolveError, Resolved, Target,
+    UnreadableDocument, UnresolvedReference, document_facts, relative_path, resolve_target,
+};
 pub use session::{ConflictKind, DocumentSession, ExternalChange, Resolution, SessionStatus};
 
 use crate::DocumentKind;
