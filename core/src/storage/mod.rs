@@ -24,6 +24,7 @@
 //! ADR 0006. File-watcher events and cross-process locking are the client's
 //! job; the client calls [`DocumentSession::check_external`] on them.
 
+mod bundle;
 mod collection;
 mod error;
 pub mod fs;
@@ -36,6 +37,10 @@ mod session;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use bundle::{
+    BUNDLE_FORMAT, BUNDLE_VERSION, BundleEntry, BundleError, BundleLimits, BundleManifest,
+    BundleRole, VerifiedBundle, import_bundle, manifest_json, read_bundle, sha256, sha256_hex,
+};
 pub use collection::{
     ASSETS_DIR, Collection, Committed, Index, IndexEntry, MAX_ASSET_BYTES, MAX_DOCUMENT_BYTES,
     METADATA_DIR, Scan, ScannedFile, SkipReason, Skipped, TrashEntry, content_hash,
@@ -49,11 +54,13 @@ pub use identity::{
 };
 pub use journal::{Recoveries, RecoveryEntry};
 pub use references::{
-    Anchor, BundleOptions, BundlePlan, Composition, CompositionCache, DocumentFacts,
-    DocumentReferences, ExternalGrants, FoundReference, GrantError, IncludeDiagnostic,
+    Anchor, BundleOptions, BundlePlan, Composition, CompositionCache, ComputedContent,
+    ComputedOutput, ComputedState, DocumentFacts, DocumentReferences, ExportNote, ExportOptions,
+    ExternalGrants, FoundReference, FrozenResult, FrozenResults, GrantError, IncludeDiagnostic,
     IncludeLimits, Inclusion, Note, RecoveredRename, Reference, ReferenceEdit, ReferenceIndex,
-    ReferenceKind, ReferenceStatus, RenamePolicy, RenameReport, ResolveError, Resolved, Target,
-    UnreadableDocument, UnresolvedReference, document_facts, relative_path, resolve_target,
+    ReferenceKind, ReferenceStatus, RenamePolicy, RenameReport, ResolveError, Resolved,
+    ScriptFingerprint, StaticExport, Target, UnreadableDocument, UnresolvedReference,
+    document_facts, relative_path, resolve_target, script_fingerprints,
 };
 pub use session::{ConflictKind, DocumentSession, ExternalChange, Resolution, SessionStatus};
 
