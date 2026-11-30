@@ -1,5 +1,9 @@
 # Native collection and editing validation
 
+## Conflict compare/resolve (MRK-78)
+
+`Sources/ConflictResolveView.swift` shows an open sync conflict as Before / Your version / Other version, with Keep Your Version, Use Other Version and Merge. It uses the same model as the Mac view (`Sources/ConflictResolutionModel.swift`), so a resolution is a new revision in the core, a stale compare is refused with a message and changes nothing, and both originals stay under Recoverable originals with Restore. Restore fetches a collected original back from the remote. Columns stack on compact width and at accessibility text sizes. Changed lines have a symbol as well as colour, and VoiceOver reads them as "Changed line". Launch with `--conflict-demo` to open a synthetic two-device conflict over the core's in-memory remote. Tests: `ConflictResolutionModelTests` and `ConflictResolveWorkflowTests`, on a dedicated simulator. Real transport is MRK-75. Contract: [ADR 0004](../../docs/adr-0004-sync-protocol-model.md#conflict-ui-and-garbage-collection-mrk-76).
+
 ## Live-preview editor (MRK-68)
 
 The whole-document Source editor hosts the MRK-20 live-preview controller through its `UITextViewDelegate`, with a Source / Live / Reading mode control (Live is the default). Build the core first with `bridge/apple/build-core-xcframework.sh` (all slices), then build with `ARCHS=arm64` for the simulator. Behavior and evidence: [live-preview validation](../../docs/live-preview-validation.md#ios-app-editor-mrk-68).
