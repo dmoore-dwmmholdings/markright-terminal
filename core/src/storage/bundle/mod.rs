@@ -14,13 +14,18 @@
 //! - `external/<n>-<name>`: granted external files, only with
 //!   [`super::BundleOptions::include_external`]. Off by default (MRK-R2.AC2).
 //!
-//! Import ([`read_bundle`]) checks everything in memory before it writes
-//! one byte: entry types, every path (no `..`, no absolute or hidden
-//! names, no reserved names, no case or Unicode duplicates, no file that is
-//! also a folder), the manifest listing, sizes and hashes. Only then does
-//! [`VerifiedBundle::materialize`] write the files into a new staging
-//! folder next to the destination and rename it into place. A failed
-//! import leaves no destination folder.
+//! Import ([`import_bundle`]) streams (MRK-81). It reads and checks the
+//! manifest first: every listed path (no `..`, no absolute or hidden
+//! names, no reserved names, no invisible or text-direction characters, no
+//! case or Unicode duplicates, no file that is also a folder), the roots,
+//! and the `broken` and `excluded_external` strings. Then each entry is
+//! checked (type, path, listing, size) before its data is read, and hashed
+//! while it is written into a new staging folder next to the destination.
+//! Only when every entry has passed is the staging folder moved into place,
+//! with an exclusive rename that never replaces an existing folder. A
+//! failed import leaves no destination folder. Memory is bounded by the
+//! manifest and fixed buffers, not by the bundle size. [`read_bundle`]
+//! applies the same checks and keeps the files in memory.
 //!
 //! The archive code and SHA-256 are in this crate (no new dependency).
 
@@ -32,7 +37,7 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-pub use sha256::{sha256, sha256_hex};
+pub use sha256::{Sha256, sha256, sha256_hex};
 
 use super::collection::{Collection, MAX_ASSET_BYTES, MAX_DOCUMENT_BYTES, unique_token};
 use super::error::StorageError;
@@ -341,11 +346,9 @@ impl Collection {
             excluded_external: plan.excluded_external.clone(),
             broken: plan.broken.clone(),
         };
-        // The archive must pass the same checks an import applies.
-        for e in &manifest.files {
-            check_entry_path(&e.path)?;
-        }
-        check_collisions(manifest.files.iter().map(|e| e.path.as_str()))?;
+        // The archive must pass the same checks an import applies,
+        // including the `broken` and `excluded_external` strings (MRK-81).
+        check_manifest(&manifest, limits)?;
 
         tar::write_entry(out, MANIFEST, manifest_json(&manifest).as_bytes())?;
         for (path, _, data) in &entries {
@@ -458,19 +461,121 @@ fn check_entry_path(path: &str) -> Result<BundleRole, BundleError> {
 /// or normalizing volume, and a file that is also a folder of another
 /// path. `.markright/` maps of export and external are separate folders.
 fn check_collisions<'p>(paths: impl Iterator<Item = &'p str>) -> Result<(), BundleError> {
-    let mut files: BTreeMap<String, &str> = BTreeMap::new();
-    let mut folders: BTreeSet<String> = BTreeSet::new();
+    let mut seen = Collisions::default();
     for p in paths {
+        seen.add(p)?;
+    }
+    Ok(())
+}
+
+/// [`check_collisions`] one path at a time, for a streamed archive.
+#[derive(Debug, Default)]
+struct Collisions {
+    files: BTreeSet<String>,
+    folders: BTreeSet<String>,
+}
+
+impl Collisions {
+    fn add(&mut self, p: &str) -> Result<(), BundleError> {
+        let dup = || BundleError::DuplicatePath(p.to_owned());
         let key: Vec<String> = p.split('/').map(name::fold_key).collect();
-        for i in 1..key.len() {
-            folders.insert(key[..i].join("/"));
+        let full = key.join("/");
+        if self.files.contains(&full) || self.folders.contains(&full) {
+            return Err(dup());
         }
-        if files.insert(key.join("/"), p).is_some() {
-            return Err(BundleError::DuplicatePath(p.to_owned()));
+        for i in 1..key.len() {
+            let folder = key[..i].join("/");
+            if self.files.contains(&folder) {
+                return Err(dup());
+            }
+            self.folders.insert(folder);
+        }
+        self.files.insert(full);
+        Ok(())
+    }
+}
+
+/// Longest `broken` or `excluded_external` string in a manifest.
+pub const MAX_NOTE_BYTES: usize = 4096;
+
+/// Check one `broken` or `excluded_external` string (MRK-81). These are
+/// only shown to the user, but they come from the bundle author, so they
+/// must be short, plain, single-line text with no invisible or
+/// text-direction characters.
+fn check_note(key: &str, s: &str) -> Result<(), BundleError> {
+    if s.is_empty() {
+        return Err(manifest_error(format!("{key} holds an empty string")));
+    }
+    if s.len() > MAX_NOTE_BYTES {
+        return Err(manifest_error(format!(
+            "{key} holds a string longer than {MAX_NOTE_BYTES} bytes"
+        )));
+    }
+    if s.chars().any(char::is_control) {
+        return Err(manifest_error(format!(
+            "{key} holds {s:?}, which has a control character"
+        )));
+    }
+    if let Some(c) = name::hidden_char(s) {
+        return Err(manifest_error(format!(
+            "{key} holds {s:?}, which has an invisible or text-direction character \
+             (U+{:04X})",
+            c as u32
+        )));
+    }
+    Ok(())
+}
+
+/// Every check of a parsed manifest: the listing size, each path and its
+/// role, collisions, the roots, and the `broken` and `excluded_external`
+/// strings. Applied on export and on import.
+fn check_manifest(m: &BundleManifest, limits: BundleLimits) -> Result<(), BundleError> {
+    // The listing is bounded like the archive (MRK-79), so a small manifest
+    // cannot make the path and collision checks do unbounded work.
+    if m.files.len() > limits.max_entries
+        || m.broken.len() > limits.max_entries
+        || m.excluded_external.len() > limits.max_entries
+    {
+        return Err(BundleError::TooLarge(format!(
+            "the manifest lists more than {} files, broken references or external targets",
+            limits.max_entries
+        )));
+    }
+    for e in &m.files {
+        let role = check_entry_path(&e.path)?;
+        if role != e.role {
+            return Err(manifest_error(format!(
+                "{} is listed as {} but stored under {}",
+                e.path,
+                e.role.as_str(),
+                role.prefix()
+            )));
         }
     }
-    if let Some((_, p)) = files.iter().find(|(k, _)| folders.contains(*k)) {
-        return Err(BundleError::DuplicatePath((*p).to_owned()));
+    check_collisions(m.files.iter().map(|e| e.path.as_str()))?;
+    let sources: BTreeSet<&str> = m
+        .files
+        .iter()
+        .filter_map(|e| e.path.strip_prefix("source/"))
+        .collect();
+    for r in &m.roots {
+        if name::document_kind(r).is_none() || !sources.contains(r.as_str()) {
+            return Err(manifest_error(format!(
+                "the root {r:?} is not a document in source/"
+            )));
+        }
+    }
+    for t in &m.excluded_external {
+        check_note("excluded_external", t)?;
+    }
+    for (source, target) in &m.broken {
+        check_note("broken", source)?;
+        check_note("broken", target)?;
+        if name::document_kind(source).is_none() || !sources.contains(source.as_str()) {
+            return Err(manifest_error(format!(
+                "broken names {source:?} as a source, but it is not a document in source/"
+            )));
+        }
     }
     Ok(())
 }
@@ -504,94 +609,156 @@ impl VerifiedBundle {
 
     /// Write the files into a new folder `dest` (which must not exist).
     /// They are written to a staging folder next to `dest` and renamed into
-    /// place, so an interrupted import never leaves a partial `dest`.
+    /// place with an exclusive rename, so an interrupted import never
+    /// leaves a partial `dest` and never replaces one made meanwhile.
     pub fn materialize(&self, fs: &dyn Fs, dest: &Path) -> Result<(), BundleError> {
-        let exists = |p: &Path| match fs.entry(p) {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(BundleError::Io(e.to_string())),
-        };
-        if exists(dest)? {
-            return Err(BundleError::DestinationExists(dest.to_owned()));
-        }
-        let parent = dest
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .ok_or_else(|| BundleError::Io("the destination has no parent folder".into()))?;
-        match fs.entry(parent) {
-            Ok(i) if i.kind == EntryKind::Dir => {}
-            Ok(_) => {
-                return Err(BundleError::Io(
-                    "the destination parent is not a folder".into(),
-                ));
+        publish(fs, dest, |stage| {
+            for (path, data) in &self.files {
+                let rel = Self::destination_of(path).expect("verified paths have a role");
+                stage
+                    .file(&rel, &mut data.as_slice())
+                    .map_err(|e| BundleError::Io(e.to_string()))?;
             }
-            Err(e) => return Err(BundleError::Io(e.to_string())),
-        }
-        let stage = parent.join(format!("{STAGING_PREFIX}import-{}", unique_token()));
-        let mut created: Vec<(PathBuf, bool)> = Vec::new();
-        let mut renamed = false;
-        let result = self.write_stage(fs, &stage, &mut created).and_then(|()| {
-            if exists(dest)? {
-                return Err(BundleError::DestinationExists(dest.to_owned()));
-            }
-            fs.rename(&stage, dest)
-                .map_err(|e| BundleError::Io(e.to_string()))?;
-            renamed = true;
-            fs.sync_dir(parent)
-                .map_err(|e| BundleError::Io(e.to_string()))
-        });
-        // Once the rename is done, `dest` is complete and the staging paths
-        // no longer exist; only a failure before it is cleaned up.
-        if result.is_err() && !renamed {
-            for (p, dir) in created.iter().rev() {
-                let _ = if *dir {
-                    fs.remove_dir(p)
-                } else {
-                    fs.remove_file(p)
-                };
+            Ok(())
+        })
+    }
+}
+
+/// A staging folder being filled. Everything it creates is recorded, so a
+/// failure removes exactly what this import wrote.
+struct Stage<'f> {
+    fs: &'f dyn Fs,
+    root: PathBuf,
+    created: Vec<(PathBuf, bool)>,
+    dirs: BTreeSet<String>,
+}
+
+impl Stage<'_> {
+    /// Write `rel` (a checked destination path) from `src`, creating its
+    /// folders. Memory use does not depend on the file size.
+    fn file(&mut self, rel: &str, src: &mut dyn Read) -> std::io::Result<u64> {
+        let parts: Vec<&str> = rel.split('/').collect();
+        for i in 1..parts.len() {
+            let d = parts[..i].join("/");
+            if !self.dirs.contains(&d) {
+                let abs = self.root.join(&d);
+                self.fs.create_dir(&abs)?;
+                self.created.push((abs, true));
+                self.dirs.insert(d);
             }
         }
-        result
+        let abs = self.root.join(rel);
+        match self.fs.write_new_from(&abs, src) {
+            Ok(n) => {
+                self.created.push((abs, false));
+                Ok(n)
+            }
+            Err(e) => {
+                // A failed write can leave part of the file (disk full, or
+                // a damaged archive). It is in the fresh staging folder, so
+                // it is ours to remove; without this the staging folder
+                // stays behind (MRK-79). `AlreadyExists` means it was never
+                // created.
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    let _ = self.fs.remove_file(&abs);
+                }
+                Err(e)
+            }
+        }
     }
 
-    fn write_stage(
-        &self,
-        fs: &dyn Fs,
-        stage: &Path,
-        created: &mut Vec<(PathBuf, bool)>,
-    ) -> Result<(), BundleError> {
-        let io = |e: std::io::Error| BundleError::Io(e.to_string());
-        fs.create_dir(stage).map_err(io)?;
-        created.push((stage.to_owned(), true));
-        let mut dirs: BTreeSet<String> = BTreeSet::new();
-        for (path, data) in &self.files {
-            let rel = Self::destination_of(path).expect("verified paths have a role");
-            let parts: Vec<&str> = rel.split('/').collect();
-            for i in 1..parts.len() {
-                let d = parts[..i].join("/");
-                if dirs.insert(d.clone()) {
-                    let abs = stage.join(&d);
-                    fs.create_dir(&abs).map_err(io)?;
-                    created.push((abs, true));
-                }
-            }
-            let abs = stage.join(&rel);
-            if let Err(e) = fs.write_new(&abs, data) {
-                // A failed write can leave part of the file (disk full).
-                // It is in the fresh staging folder, so it is ours to
-                // remove; without this the staging folder stays behind
-                // (MRK-79). `AlreadyExists` means it was never created.
-                if e.kind() != std::io::ErrorKind::AlreadyExists {
-                    let _ = fs.remove_file(&abs);
-                }
-                return Err(io(e));
-            }
-            created.push((abs, false));
+    fn sync(&self) -> std::io::Result<()> {
+        for d in self.dirs.iter().rev() {
+            self.fs.sync_dir(&self.root.join(d))?;
         }
-        for d in dirs.iter().rev() {
-            fs.sync_dir(&stage.join(d)).map_err(io)?;
+        self.fs.sync_dir(&self.root)
+    }
+}
+
+/// Check that `dest` is free and its parent is a folder, fill a new
+/// staging folder next to it with `fill`, then move it to `dest` with an
+/// exclusive rename (MRK-81). Any failure before the rename removes what
+/// was staged; a folder created at `dest` meanwhile is never replaced.
+fn publish(
+    fs: &dyn Fs,
+    dest: &Path,
+    fill: impl FnOnce(&mut Stage<'_>) -> Result<(), BundleError>,
+) -> Result<(), BundleError> {
+    let io = |e: std::io::Error| BundleError::Io(e.to_string());
+    match fs.entry(dest) {
+        Ok(_) => return Err(BundleError::DestinationExists(dest.to_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io(e)),
+    }
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| BundleError::Io("the destination has no parent folder".into()))?;
+    match fs.entry(parent) {
+        Ok(i) if i.kind == EntryKind::Dir => {}
+        Ok(_) => {
+            return Err(BundleError::Io(
+                "the destination parent is not a folder".into(),
+            ));
         }
-        fs.sync_dir(stage).map_err(io)
+        Err(e) => return Err(io(e)),
+    }
+    let mut stage = Stage {
+        fs,
+        root: parent.join(format!("{STAGING_PREFIX}import-{}", unique_token())),
+        created: Vec::new(),
+        dirs: BTreeSet::new(),
+    };
+    let mut renamed = false;
+    let result = fs
+        .create_dir(&stage.root)
+        .map_err(io)
+        .and_then(|()| {
+            stage.created.push((stage.root.clone(), true));
+            fill(&mut stage)
+        })
+        .and_then(|()| stage.sync().map_err(io))
+        .and_then(|()| {
+            // One atomic step: no check-then-rename window in which a
+            // folder made at `dest` by another process could be replaced.
+            fs.rename_noreplace(&stage.root, dest).map_err(|e| {
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty
+                ) {
+                    BundleError::DestinationExists(dest.to_owned())
+                } else {
+                    io(e)
+                }
+            })?;
+            renamed = true;
+            fs.sync_dir(parent).map_err(io)
+        });
+    // Once the rename is done, `dest` is complete and the staging paths
+    // no longer exist; only a failure before it is cleaned up.
+    if result.is_err() && !renamed {
+        for (p, dir) in stage.created.iter().rev() {
+            let _ = if *dir {
+                fs.remove_dir(p)
+            } else {
+                fs.remove_file(p)
+            };
+        }
+    }
+    result
+}
+
+/// Hashes and counts the bytes read through it.
+struct Hashing<'r> {
+    inner: &'r mut dyn Read,
+    sha: Sha256,
+}
+
+impl Read for Hashing<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.sha.update(&buf[..n]);
+        Ok(n)
     }
 }
 
@@ -630,16 +797,20 @@ fn parse_manifest(text: &str) -> Result<BundleManifest, BundleError> {
     let roots = strings("roots")?;
     let excluded_external = strings("excluded_external")?;
     let mut broken = Vec::new();
-    if let Some(JsonValue::Array(a)) = v.get("broken") {
-        for pair in a {
-            match (
-                pair.index(0).and_then(JsonValue::as_str),
-                pair.index(1).and_then(JsonValue::as_str),
-            ) {
-                (Some(s), Some(t)) => broken.push((s.to_owned(), t.to_owned())),
-                _ => return Err(manifest_error("broken must hold [source, target] pairs")),
+    match v.get("broken") {
+        None => {}
+        Some(JsonValue::Array(a)) => {
+            for pair in a {
+                match (
+                    pair.index(0).and_then(JsonValue::as_str),
+                    pair.index(1).and_then(JsonValue::as_str),
+                ) {
+                    (Some(s), Some(t)) => broken.push((s.to_owned(), t.to_owned())),
+                    _ => return Err(manifest_error("broken must hold [source, target] pairs")),
+                }
             }
         }
+        Some(_) => return Err(manifest_error("broken must be a list")),
     }
     let Some(JsonValue::Array(list)) = v.get("files") else {
         return Err(manifest_error("files must be a list"));
@@ -683,116 +854,159 @@ fn parse_manifest(text: &str) -> Result<BundleManifest, BundleError> {
     })
 }
 
-/// Read and verify a bundle completely in memory. Nothing is written.
-pub fn read_bundle(
-    input: &mut dyn Read,
+fn read_limits(limits: BundleLimits) -> tar::ReadLimits {
+    tar::ReadLimits {
+        max_entries: limits.max_entries,
+        max_file_bytes: limits.max_file_bytes,
+        max_total_bytes: limits.max_total_bytes,
+    }
+}
+
+/// Read the first entry, which must be the manifest, and check it whole.
+fn read_manifest(
+    reader: &mut tar::Reader<'_>,
     limits: BundleLimits,
-) -> Result<VerifiedBundle, BundleError> {
-    let entries = tar::read_all(
-        input,
-        tar::ReadLimits {
-            max_entries: limits.max_entries,
-            max_file_bytes: limits.max_file_bytes,
-            max_total_bytes: limits.max_total_bytes,
-        },
-    )?;
-    let mut iter = entries.into_iter();
-    let Some((first, manifest_bytes)) = iter.next() else {
+) -> Result<BundleManifest, BundleError> {
+    let Some(first) = reader.next_header()? else {
         return Err(BundleError::Manifest("the bundle is empty".into()));
     };
-    if first != MANIFEST {
+    if first.path != MANIFEST {
         return Err(BundleError::Manifest(format!(
-            "the first entry must be {MANIFEST}, not {first:?}"
+            "the first entry must be {MANIFEST}, not {:?}",
+            first.path
         )));
     }
-    if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+    if first.size > MAX_MANIFEST_BYTES as u64 {
         return Err(BundleError::TooLarge("the manifest is over 8 MiB".into()));
     }
-    let text = String::from_utf8(manifest_bytes)
+    let mut bytes = Vec::with_capacity(first.size as usize);
+    reader.data().copy_to(&mut bytes)?;
+    let text = String::from_utf8(bytes)
         .map_err(|_| BundleError::Manifest("the manifest is not UTF-8".into()))?;
     let manifest = parse_manifest(&text)?;
-    // The listing is bounded like the archive (MRK-79), so a small manifest
-    // cannot make the path and collision checks do unbounded work.
-    if manifest.files.len() > limits.max_entries {
-        return Err(BundleError::TooLarge(format!(
-            "the manifest lists more than {} files",
-            limits.max_entries
-        )));
-    }
+    check_manifest(&manifest, limits)?;
+    Ok(manifest)
+}
 
-    // Paths first, for the manifest and for the archive.
-    for e in &manifest.files {
-        let role = check_entry_path(&e.path)?;
-        if role != e.role {
-            return Err(manifest_error(format!(
-                "{} is listed as {} but stored under {}",
-                e.path,
-                e.role.as_str(),
-                role.prefix()
-            )));
-        }
-    }
-    check_collisions(manifest.files.iter().map(|e| e.path.as_str()))?;
-    let files: Vec<(String, Vec<u8>)> = iter.collect();
-    for (path, _) in &files {
-        if path == MANIFEST {
-            return Err(BundleError::DuplicatePath(path.clone()));
-        }
-        check_entry_path(path)?;
-    }
-    check_collisions(files.iter().map(|(p, _)| p.as_str()))?;
-
-    // Listing, sizes and hashes.
+/// Check every entry after the manifest as it streams past (MRK-81): its
+/// path, that the manifest lists it once, its size (before its data is
+/// read) and its SHA-256 (while it is read). `on_entry` gets the entry's
+/// archive path and its data; it may stop reading early. Memory use is the
+/// manifest plus fixed buffers, whatever the size of the bundle.
+fn stream_entries(
+    reader: &mut tar::Reader<'_>,
+    manifest: &BundleManifest,
+    mut on_entry: impl FnMut(&str, &mut dyn Read) -> Result<(), BundleError>,
+) -> Result<(), BundleError> {
     let listed: BTreeMap<&str, &BundleEntry> = manifest
         .files
         .iter()
         .map(|e| (e.path.as_str(), e))
         .collect();
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    for (path, data) in &files {
-        let Some(e) = listed.get(path.as_str()) else {
-            return Err(BundleError::Unlisted(path.clone()));
-        };
-        if !seen.insert(path.as_str()) {
-            return Err(BundleError::DuplicatePath(path.clone()));
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut collisions = Collisions::default();
+    while let Some(header) = reader.next_header()? {
+        let path = header.path;
+        if path == MANIFEST {
+            return Err(BundleError::DuplicatePath(path));
         }
-        if e.size != data.len() as u64 {
+        check_entry_path(&path)?;
+        collisions.add(&path)?;
+        let Some(e) = listed.get(path.as_str()) else {
+            return Err(BundleError::Unlisted(path));
+        };
+        if e.size != header.size {
             return Err(BundleError::SizeMismatch {
-                path: path.clone(),
+                path,
                 listed: e.size,
-                actual: data.len() as u64,
+                actual: header.size,
             });
         }
-        if sha256_hex(data) != e.sha256 {
-            return Err(BundleError::HashMismatch(path.clone()));
+        let mut data = reader.data();
+        let mut hashing = Hashing {
+            inner: &mut data,
+            sha: Sha256::new(),
+        };
+        let used = on_entry(&path, &mut hashing);
+        // Read whatever `on_entry` left, so the hash covers every byte.
+        let rest = used.and_then(|()| {
+            std::io::copy(&mut hashing, &mut std::io::sink())
+                .map(drop)
+                .map_err(|e| BundleError::Io(e.to_string()))
+        });
+        let sha = hashing.sha.finish_hex();
+        // A damaged archive is reported as such, not as a write failure.
+        if let Some(t) = data.take_error() {
+            return Err(t.into());
         }
+        rest?;
+        if sha != e.sha256 {
+            return Err(BundleError::HashMismatch(path));
+        }
+        seen.insert(path);
     }
-    if let Some(e) = manifest
-        .files
-        .iter()
-        .find(|e| !seen.contains(e.path.as_str()))
-    {
+    if let Some(e) = manifest.files.iter().find(|e| !seen.contains(&e.path)) {
         return Err(BundleError::Missing(e.path.clone()));
     }
-    for r in &manifest.roots {
-        let source = format!("source/{r}");
-        if name::document_kind(r).is_none() || !listed.contains_key(source.as_str()) {
-            return Err(manifest_error(format!(
-                "the root {r:?} is not a document in source/"
-            )));
-        }
-    }
+    Ok(())
+}
+
+/// Read and verify a bundle completely in memory. Nothing is written. Use
+/// [`verify_bundle`] to only check one, and [`import_bundle`] to import
+/// one; both keep memory bounded.
+pub fn read_bundle(
+    input: &mut dyn Read,
+    limits: BundleLimits,
+) -> Result<VerifiedBundle, BundleError> {
+    let mut reader = tar::Reader::new(input, read_limits(limits));
+    let manifest = read_manifest(&mut reader, limits)?;
+    let mut files = Vec::with_capacity(manifest.files.len());
+    stream_entries(&mut reader, &manifest, |path, data| {
+        let mut bytes = Vec::new();
+        data.read_to_end(&mut bytes)
+            .map_err(|e| BundleError::Io(e.to_string()))?;
+        files.push((path.to_owned(), bytes));
+        Ok(())
+    })?;
     Ok(VerifiedBundle { manifest, files })
 }
 
-/// [`read_bundle`], then [`VerifiedBundle::materialize`] into `dest`.
+/// Check a bundle completely without keeping its files: the same checks as
+/// [`read_bundle`], with memory bounded independent of the bundle size.
+pub fn verify_bundle(
+    input: &mut dyn Read,
+    limits: BundleLimits,
+) -> Result<BundleManifest, BundleError> {
+    let mut reader = tar::Reader::new(input, read_limits(limits));
+    let manifest = read_manifest(&mut reader, limits)?;
+    stream_entries(&mut reader, &manifest, |_, _| Ok(()))?;
+    Ok(manifest)
+}
+
+/// Import a bundle into the new folder `dest`, streaming (MRK-81).
+///
+/// The manifest is read and checked first. Then each entry is checked and
+/// written into a staging folder next to `dest` while it is hashed, with
+/// fixed-size buffers, so memory does not grow with the bundle. Bytes reach
+/// `dest` only after every entry has passed: the staging folder is moved to
+/// `dest` with an exclusive rename. Any failure removes the staging folder
+/// and leaves no `dest`.
 pub fn import_bundle(
     fs: &dyn Fs,
     input: &mut dyn Read,
     dest: &Path,
     limits: BundleLimits,
-) -> Result<VerifiedBundle, BundleError> {
-    let bundle = read_bundle(input, limits)?;
-    bundle.materialize(fs, dest)?;
-    Ok(bundle)
+) -> Result<BundleManifest, BundleError> {
+    let mut reader = tar::Reader::new(input, read_limits(limits));
+    let manifest = read_manifest(&mut reader, limits)?;
+    publish(fs, dest, |stage| {
+        stream_entries(&mut reader, &manifest, |path, data| {
+            let rel = VerifiedBundle::destination_of(path).expect("checked paths have a role");
+            stage
+                .file(&rel, data)
+                .map(drop)
+                .map_err(|e| BundleError::Io(e.to_string()))
+        })
+    })?;
+    Ok(manifest)
 }

@@ -39,14 +39,15 @@ use std::sync::Arc;
 
 pub use bundle::{
     BUNDLE_FORMAT, BUNDLE_VERSION, BundleEntry, BundleError, BundleLimits, BundleManifest,
-    BundleRole, VerifiedBundle, import_bundle, manifest_json, read_bundle, sha256, sha256_hex,
+    BundleRole, MAX_NOTE_BYTES, Sha256, VerifiedBundle, import_bundle, manifest_json, read_bundle,
+    sha256, sha256_hex, verify_bundle,
 };
 pub use collection::{
     ASSETS_DIR, Collection, Committed, Index, IndexEntry, MAX_ASSET_BYTES, MAX_DOCUMENT_BYTES,
     METADATA_DIR, Scan, ScannedFile, SkipReason, Skipped, TrashEntry, content_hash,
 };
 pub use error::{StorageError, StorageErrorKind, StorageResult};
-pub use fs::{Fault, FaultFs, Fs, InjectedError, Op, RealFs};
+pub use fs::{Fault, FaultFs, Fs, InjectedError, Op, RealFs, STREAM_BUFFER, rename_noreplace};
 pub use identity::{
     Collision, EntryClass, MANIFEST_FILE, MAX_HASHED_ASSET_BYTES, MAX_PATH_EVENTS, Manifest,
     ManifestEntry, ManifestReport, ManifestSource, PathEvent, PathEventKind, Tombstone, derived_id,

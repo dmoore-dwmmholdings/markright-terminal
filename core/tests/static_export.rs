@@ -668,9 +668,11 @@ fn ac2_damaged_and_oversized_archives_are_refused() {
     };
     let err = read_bundle(&mut Cursor::new(&full), limits).unwrap_err();
     assert!(matches!(err, BundleError::TooLarge(_)), "{err:?}");
-    // A size field far bigger than the archive.
+    // A size field far bigger than the archive: refused from the header,
+    // before any data is read (the manifest is read first, so it is valid).
     let mut out = Vec::new();
-    entry(&mut out, "manifest.json", b"{}", b'0', "");
+    let m = manifest(&[("source/a.md", a)], &[]);
+    entry(&mut out, "manifest.json", m.as_bytes(), b'0', "");
     out.extend_from_slice(&header("source/big.md", 8_000_000_000, b'0', ""));
     let err = read_bundle(&mut Cursor::new(&out), BundleLimits::default()).unwrap_err();
     assert!(matches!(err, BundleError::TooLarge(_)), "{err:?}");

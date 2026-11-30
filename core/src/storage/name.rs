@@ -61,6 +61,9 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
     }) {
         return Some("name contains a separator, control or reserved character");
     }
+    if hidden_char(name).is_some() {
+        return Some(HIDDEN_CHAR_PROBLEM);
+    }
     if name.ends_with(' ') || name.ends_with('.') {
         return Some("name ends with a space or dot");
     }
@@ -70,6 +73,71 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
         .any(|r| r.eq_ignore_ascii_case(base))
     {
         return Some("reserved device name on Windows");
+    }
+    None
+}
+
+/// The reason [`name_problem`] gives for [`hidden_char`].
+pub const HIDDEN_CHAR_PROBLEM: &str = "name contains an invisible or text-direction character \
+     (a bidirectional control or a zero-width character), which can make it look like \
+     another name";
+
+/// Always refused: bidirectional controls, and characters with no width
+/// or glyph that can hide inside a name (MRK-81).
+fn always_hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'                 // soft hyphen
+            | '\u{034F}'           // combining grapheme joiner
+            | '\u{061C}'           // Arabic letter mark
+            | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' // Hangul fillers
+            | '\u{17B4}' | '\u{17B5}' // Khmer inherent vowels
+            | '\u{180E}'           // Mongolian vowel separator
+            | '\u{200B}'           // zero width space
+            | '\u{200E}' | '\u{200F}' // LRM, RLM
+            | '\u{2028}' | '\u{2029}' // line and paragraph separators
+            | '\u{202A}'..='\u{202E}' // LRE, RLE, PDF, LRO, RLO
+            | '\u{2060}'..='\u{2064}' // word joiner, invisible operators
+            | '\u{2066}'..='\u{2069}' // LRI, RLI, FSI, PDI
+            | '\u{206A}'..='\u{206F}' // deprecated format controls
+            | '\u{FEFF}'           // zero width no-break space (BOM)
+            | '\u{FFF9}'..='\u{FFFB}' // interlinear annotation
+            | '\u{1BCA0}'..='\u{1BCA3}' // shorthand format controls
+            | '\u{1D173}'..='\u{1D17A}' // musical format controls
+            | '\u{E0001}'          // language tag
+    )
+}
+
+/// The first invisible or text-direction character in `text` that is not
+/// allowed in a name, or `None`.
+///
+/// Zero width joiner and non-joiner (U+200D, U+200C) are needed inside
+/// emoji sequences and in scripts such as Persian and Hindi, so they are
+/// allowed only between two visible non-ASCII characters. Tag characters
+/// (U+E0020 to U+E007F) are allowed only in an emoji tag sequence (after
+/// U+1F3F4 or another tag). Variation selectors stay allowed.
+pub fn hidden_char(text: &str) -> Option<char> {
+    let chars: Vec<char> = text.chars().collect();
+    let visible = |c: Option<&char>| {
+        c.is_some_and(|&c| {
+            !c.is_ascii()
+                && !always_hidden(c)
+                && !matches!(c, '\u{200C}' | '\u{200D}' | '\u{E0000}'..='\u{E007F}')
+        })
+    };
+    for (i, &c) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).and_then(|p| chars.get(p));
+        let bad = match c {
+            '\u{200C}' | '\u{200D}' => !(visible(prev) && visible(chars.get(i + 1))),
+            '\u{E0020}'..='\u{E007F}' => {
+                !matches!(prev, Some('\u{1F3F4}' | '\u{E0020}'..='\u{E007F}'))
+            }
+            '\u{E0000}'..='\u{E007F}' => true,
+            c => always_hidden(c),
+        };
+        if bad {
+            return Some(c);
+        }
     }
     None
 }
