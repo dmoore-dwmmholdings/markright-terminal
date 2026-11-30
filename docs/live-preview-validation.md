@@ -222,7 +222,7 @@ only, so pass `ARCHS=arm64`.
 - Windows and Linux (MRK-R8 on all platforms) are not started.
 - Tables, images and includes display on Mac (MRK-70). The iOS app
   (MRK-68) gets the grid through the shared styler but has no media
-  overlay yet. Windows and Linux are not started.
+  overlay yet.
 - A collection folder with images in it cannot be opened by the
   research store yet (see MRK-70 above).
 - MRK-R8 stays open until these gates close.
