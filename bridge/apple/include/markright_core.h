@@ -10,6 +10,9 @@
  *   request.
  * - ABI 3 (MRK-70): table grid, image target, include target and media
  *   block roles, and mrk_snippet_range. Skip a role code you do not know.
+ * - ABI 4 (MRK-77): preview scopes. Images and includes are resolved and
+ *   composed by the core's reference rules; include problems are
+ *   diagnostics. A scope is used from one thread at a time.
  */
 #ifndef MARKRIGHT_CORE_H
 #define MARKRIGHT_CORE_H
@@ -18,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MRK_ABI_VERSION 3
+#define MRK_ABI_VERSION 4
 
 #define MRK_STATUS_OK 0
 #define MRK_STATUS_INVALID_ARGUMENT 1
@@ -28,6 +31,7 @@
 #define MRK_STATUS_TOO_MANY_DECORATIONS 5
 #define MRK_STATUS_INTERNAL 6
 #define MRK_STATUS_NOT_FOUND 7
+#define MRK_STATUS_UNAVAILABLE 8
 
 #define MRK_NO_EDIT UINT32_MAX
 
@@ -124,5 +128,86 @@ int32_t mrk_session_update(MrkSession *session, const uint8_t *source, size_t le
 /* Snippet body range (ABI 3), for showing an #snippet= include. */
 int32_t mrk_snippet_range(const uint8_t *source, size_t len, uint32_t kind,
                           const uint8_t *id, size_t id_len, MrkRange *out);
+
+/* Preview scopes (ABI 4). Paths are UTF-8 and collection-relative, except
+ * the root of mrk_scope_open. Byte parts returned by mrk_media_part and the
+ * mrk_composition_*_part calls are owned by their result. */
+#define MRK_MEDIA_NONE 0
+#define MRK_MEDIA_URL 1
+#define MRK_MEDIA_EXTERNAL 2
+#define MRK_MEDIA_INVALID 3
+#define MRK_MEDIA_MISSING 4
+#define MRK_MEDIA_SYMLINK 5
+#define MRK_MEDIA_NOT_A_FILE 6
+#define MRK_MEDIA_UNSUPPORTED 7
+#define MRK_MEDIA_TOO_LARGE 8
+#define MRK_MEDIA_UNREADABLE 9
+#define MRK_MEDIA_MISSING_FRAGMENT 10
+#define MRK_MEDIA_AMBIGUOUS 11
+#define MRK_MEDIA_CYCLE 12
+#define MRK_MEDIA_LIMIT 13
+
+#define MRK_SEVERITY_NONE 0
+#define MRK_SEVERITY_WARNING 1
+#define MRK_SEVERITY_ERROR 2
+
+#define MRK_MEDIA_PART_DATA 0
+#define MRK_MEDIA_PART_MESSAGE 1
+#define MRK_MEDIA_PART_FILE 2
+
+#define MRK_INCLUDE_PART_EXCERPT 0
+#define MRK_INCLUDE_PART_MESSAGE 1
+#define MRK_INCLUDE_PART_PATH 2
+
+#define MRK_DIAGNOSTIC_PART_MESSAGE 0
+#define MRK_DIAGNOSTIC_PART_CODE 1
+#define MRK_DIAGNOSTIC_PART_PATH 2
+
+typedef struct MrkScope MrkScope;
+typedef struct MrkMedia MrkMedia;
+typedef struct MrkComposition MrkComposition;
+
+/* A top-level ::include directive, UTF-16 units of the previewed text. */
+typedef struct {
+    uint32_t start;
+    uint32_t end;
+    int32_t refusal;   /* MRK_MEDIA_* */
+    uint32_t severity; /* MRK_SEVERITY_*: worst problem, nested included */
+} MrkIncludeItem;
+
+/* An include problem. nested = 1: in an included document; the range is
+ * then the top-level directive that leads to it. */
+typedef struct {
+    uint32_t start;
+    uint32_t end;
+    uint32_t severity;
+    uint32_t nested;
+} MrkIncludeDiagnostic;
+
+int32_t mrk_scope_open(const uint8_t *root, size_t len, MrkScope **out);
+void mrk_scope_free(MrkScope *scope);
+int32_t mrk_scope_refresh(MrkScope *scope, const uint8_t *changed, size_t len);
+bool mrk_scope_affects(const MrkScope *scope, const uint8_t *document, size_t document_len,
+                       const uint8_t *changed, size_t changed_len);
+
+int32_t mrk_scope_image(const MrkScope *scope, const uint8_t *document, size_t document_len,
+                        const uint8_t *target, size_t target_len, uint64_t max_bytes,
+                        MrkMedia **out);
+int32_t mrk_media_refusal(const MrkMedia *media);
+bool mrk_media_part(const MrkMedia *media, uint32_t part, const uint8_t **data, size_t *len);
+void mrk_media_free(MrkMedia *media);
+
+int32_t mrk_scope_compose(MrkScope *scope, const uint8_t *document, size_t document_len,
+                          const uint8_t *text, size_t text_len, uint32_t excerpt_lines,
+                          MrkComposition **out);
+size_t mrk_composition_include_count(const MrkComposition *c);
+MrkIncludeItem mrk_composition_include(const MrkComposition *c, size_t i);
+bool mrk_composition_include_part(const MrkComposition *c, size_t i, uint32_t part,
+                                  const uint8_t **data, size_t *len);
+size_t mrk_composition_diagnostic_count(const MrkComposition *c);
+MrkIncludeDiagnostic mrk_composition_diagnostic(const MrkComposition *c, size_t i);
+bool mrk_composition_diagnostic_part(const MrkComposition *c, size_t i, uint32_t part,
+                                     const uint8_t **data, size_t *len);
+void mrk_composition_free(MrkComposition *c);
 
 #endif

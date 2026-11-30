@@ -157,12 +157,9 @@ saved file see the source.
   `MediaBlock`.
 - `mrk_snippet_range` (C) and `MarkrightCore.snippetRange` (Swift) find a
   unique `snippet` by id, in UTF-16, for include excerpts.
-- `LivePreviewMediaScope` reads files for the preview. It refuses URLs
-  with a scheme, `//host`, absolute and `~` paths, `..` that leaves the
-  collection, hidden names and symbolic links (each component opened
-  with `O_NOFOLLOW`), and files of other types or too large. It never
-  uses the network. An include shows the first 12 lines; the included
-  file's own includes and images are not read.
+- `LivePreviewMediaScope` reads files for the preview. Since MRK-77 it
+  has no rules of its own: the Rust core resolves and reads every target
+  (see ABI 4 below).
 - `LivePreviewMediaOverlay` (AppKit) puts an image view, an excerpt or a
   short refusal reason in the space the styler reserves below each media
   block (`Theme.mediaBlockHeight`, 0 by default, so iOS is unchanged).
@@ -171,6 +168,41 @@ saved file see the source.
   non-document file, so an image must be added after the document is
   open. This is a store follow-up, not a display change.
 
+
+## Rust resolver and composer in the preview (MRK-77, ABI 4)
+
+The preview now uses the same reference rules (MRK-R2) and include
+composition (MRK-R3) as export. The Swift rules that MRK-70 added to
+`LivePreviewMediaScope` are deleted.
+
+- C ABI 4 (additive, ADR 0006): `mrk_scope_open`, `mrk_scope_refresh`,
+  `mrk_scope_affects`, `mrk_scope_image` with `mrk_media_*`, and
+  `mrk_scope_compose` with `mrk_composition_*`. New status
+  `MRK_STATUS_UNAVAILABLE`. ABI 1 to 3 calls are unchanged.
+- `PreviewScope` (core, `storage/references/preview.rs`) indexes one
+  collection. Images go through the reference resolver: URLs, paths that
+  leave the collection, symbolic links, hidden names, other file types and
+  files over the size limit are refused with a reason and a short message.
+  Includes are composed by the core with the editor's unsaved text.
+- Include errors (missing target, cycle, depth and size limits, missing
+  snippet) show as a local diagnostic beside the include: a red "Error"
+  or orange "Warning" line above the excerpt. A problem in a nested
+  include shows beside the top-level include that leads to it.
+- `LivePreviewMediaLibrary` holds one core scope per collection. Call
+  `changed(path)` after a save; it rescans and posts `didChange`, and
+  each preview that shows that file (the document, an image, or any
+  document it includes directly or through other includes) reloads.
+- Mac (`MacCollectionWorkspace`) and iOS (`CollectionLibrary`) keep one
+  library per collection and call `changed` from the save path. iOS now
+  has the media overlay (`LivePreviewMediaOverlayUIKit.swift`).
+
+| Check (2026-11-30) | Result |
+| :- | :- |
+| `cargo test` (all suites, incl. 7 new `preview_media` tests and the ABI 4 header and round trip), `cargo clippy --all-targets`, `cargo fmt --check` | Pass |
+| XCFramework build (all slices) | Pass |
+| `swift test`, warnings as errors (12 media tests: core rules, collection images, unavailable collection, excerpts and snippets, include errors as diagnostics, overlay, nested problems, saving an included file refreshes dependents) | Pass |
+| Mac native collection checks (25 groups, incl. workspace media) and Debug app build | Pass |
+| iOS simulator unit bundle, 252 tests, incl. core media and refresh after an included save (dedicated device by UDID, deleted after) | Pass |
 
 ## iOS app editor (MRK-68)
 
@@ -220,9 +252,8 @@ only, so pass `ARCHS=arm64`.
   and the iOS checks run on a simulator only; an attended run with a real
   keyboard, IME and VoiceOver, and a physical iOS device, is still open.
 - Windows and Linux (MRK-R8 on all platforms) are not started.
-- Tables, images and includes display on Mac (MRK-70). The iOS app
-  (MRK-68) gets the grid through the shared styler but has no media
-  overlay yet.
+- Tables, images and includes display on Mac (MRK-70) and iOS
+  (MRK-77), resolved and composed by the Rust core.
 - A collection folder with images in it cannot be opened by the
   research store yet (see MRK-70 above).
 - MRK-R8 stays open until these gates close.

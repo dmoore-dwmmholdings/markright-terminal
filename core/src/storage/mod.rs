@@ -51,9 +51,11 @@ pub use journal::{Recoveries, RecoveryEntry};
 pub use references::{
     Anchor, BundleOptions, BundlePlan, Composition, CompositionCache, DocumentFacts,
     DocumentReferences, ExternalGrants, FoundReference, GrantError, IncludeDiagnostic,
-    IncludeLimits, Inclusion, Note, RecoveredRename, Reference, ReferenceEdit, ReferenceIndex,
-    ReferenceKind, ReferenceStatus, RenamePolicy, RenameReport, ResolveError, Resolved, Target,
-    UnreadableDocument, UnresolvedReference, document_facts, relative_path, resolve_target,
+    IncludeLimits, Inclusion, Note, PREVIEW_IMAGE_EXTENSIONS, PreviewComposition,
+    PreviewDiagnostic, PreviewImage, PreviewInclude, PreviewRefusal, PreviewScope, RecoveredRename,
+    Reference, ReferenceEdit, ReferenceIndex, ReferenceKind, ReferenceStatus, RenamePolicy,
+    RenameReport, ResolveError, Resolved, Target, UnreadableDocument, UnresolvedReference,
+    document_facts, relative_path, resolve_target,
 };
 pub use session::{ConflictKind, DocumentSession, ExternalChange, Resolution, SessionStatus};
 

@@ -1,4 +1,23 @@
+import MarkrightLivePreview
 import SwiftUI
+
+/// One core reference index per collection (MRK-77), shared by the
+/// previews of its documents. Images and includes are resolved by the Rust
+/// core; saves tell the index so dependent previews reload.
+@MainActor final class PreviewMediaLibraries {
+    let root: URL
+    private var libraries: [String: LivePreviewMediaLibrary] = [:]
+    init(root: URL) { self.root = root }
+    func library(for collection: String) -> LivePreviewMediaLibrary {
+        if let library = libraries[collection] { return library }
+        let library = LivePreviewMediaLibrary(collection: root.appendingPathComponent(collection, isDirectory: true))
+        libraries[collection] = library
+        return library
+    }
+    func scope(for document: StoredDocument) -> LivePreviewMediaScope {
+        library(for: document.collection).scope(for: document.name)
+    }
+}
 
 struct CollectionLibrary: View {
     let store: CollectionStore
@@ -15,6 +34,7 @@ struct CollectionLibrary: View {
     @State private var newCollection = false
     @State private var newDocument = false
     @State private var busy = false
+    @State private var media = PreviewMediaLibraries(root: CollectionLibrary.rootURL)
     @Environment(\.scenePhase) private var scenePhase
 
     static var testRootID: String? {
@@ -79,7 +99,7 @@ struct CollectionLibrary: View {
         }
         .task { perform { try await refresh() } }
         .sheet(item: $session, onDismiss: { perform { try await refresh() } }) { session in
-            DocumentWorkspace(session: session, collections: collections, create: { collection, name, source in
+            DocumentWorkspace(session: session, collections: collections, media: media, create: { collection, name, source in
                 try await store.createDocument(collection: collection, name: name, source: source)
             }) {
                 collection = session.document.collection
@@ -195,9 +215,14 @@ struct CollectionLibrary: View {
         let recovery = DocumentRecovery(checkpoint: { document, source in
             try await store.checkpoint(document, source: source, sessionID: recoveryID)
         }, complete: { draft in try await store.completeCheckpoint(draft) })
+        // Files may have changed since the index was built.
+        media.library(for: document.collection).changed()
+        let media = media
         return DocumentSession(document: document, recovery: recovery) { document, source in
             if failSaves { throw CocoaError(.fileWriteNoPermission) }
-            return try await store.save(document, source: source)
+            let saved = try await store.save(document, source: source)
+            await media.library(for: saved.collection).changed(saved.name)
+            return saved
         }
     }
 }
@@ -205,6 +230,7 @@ struct CollectionLibrary: View {
 private struct DocumentWorkspace: View {
     @Bindable var session: DocumentSession
     let collections: [String]
+    let media: PreviewMediaLibraries
     let create: @Sendable (String, String, String) async throws -> StoredDocument
     var allowsSourceCopyExportPresentation = true
     let close: () -> Void
@@ -263,7 +289,8 @@ private struct DocumentWorkspace: View {
                     Button("Retry save") { Task { _ = await session.flush() } }.foregroundStyle(.primary).frame(minHeight: 44).accessibilityIdentifier("retry-save")
                 }
             }.font(.body).frame(maxWidth: .infinity, alignment: .leading).padding()
-            EditorScreen(model: session.model, title: session.document.name, onEdit: { session.scheduleSave() })
+            EditorScreen(model: session.model, title: session.document.name,
+                         mediaScope: media.scope(for: session.document), onEdit: { session.scheduleSave() })
         }
         .interactiveDismissDisabled(!session.canClose || sourceCopyExport.isPending)
         .background {
