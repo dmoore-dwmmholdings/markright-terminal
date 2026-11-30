@@ -206,7 +206,7 @@ fn code_fence_is_one_active_unit_and_previews_as_literal_code() {
 }
 
 #[test]
-fn table_is_one_active_unit_and_stays_literal() {
+fn table_is_one_active_unit_and_keeps_cell_roles() {
     let s = "intro *x*\n\n| a | b |\n| - | - |\n| *1* | 2 |\n\nend *y*\n";
     let p = live(s, 24);
     check_invariants(s, &p);
@@ -222,8 +222,10 @@ fn table_is_one_active_unit_and_stays_literal() {
     );
     let p = live(s, 0);
     assert_eq!(roles(&p, Role::Table).len(), 1);
-    // No Markdown styling inside the literal table.
-    assert!(visible(s, &p).contains("| *1* | 2 |"));
+    // MRK-70: cells keep their inline roles; the grid counts only visible
+    // characters, so these columns need no pad.
+    assert!(visible(s, &p).contains("| 1 | 2 |"));
+    assert!(roles(&p, Role::TablePad(1)).is_empty());
 }
 
 #[test]

@@ -8,6 +8,8 @@
  * - Offsets are zero-based, half-open UTF-16 code units.
  * - ABI 2 (MRK-69): sessions report the ranges to restyle. One parse per
  *   request.
+ * - ABI 3 (MRK-70): table grid, image target, include target and media
+ *   block roles, and mrk_snippet_range. Skip a role code you do not know.
  */
 #ifndef MARKRIGHT_CORE_H
 #define MARKRIGHT_CORE_H
@@ -16,7 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MRK_ABI_VERSION 2
+#define MRK_ABI_VERSION 3
 
 #define MRK_STATUS_OK 0
 #define MRK_STATUS_INVALID_ARGUMENT 1
@@ -25,6 +27,7 @@
 #define MRK_STATUS_INVALID_SELECTION 4
 #define MRK_STATUS_TOO_MANY_DECORATIONS 5
 #define MRK_STATUS_INTERNAL 6
+#define MRK_STATUS_NOT_FOUND 7
 
 #define MRK_NO_EDIT UINT32_MAX
 
@@ -49,6 +52,13 @@
 #define MRK_ROLE_HTML 12
 #define MRK_ROLE_DIRECTIVE 13
 #define MRK_ROLE_RULE 14
+#define MRK_ROLE_TABLE_PIPE 15
+#define MRK_ROLE_TABLE_HEADER 16
+#define MRK_ROLE_TABLE_DELIMITER 17
+#define MRK_ROLE_TABLE_PAD 18
+#define MRK_ROLE_IMAGE_TARGET 19
+#define MRK_ROLE_INCLUDE_TARGET 20
+#define MRK_ROLE_MEDIA_BLOCK 21
 
 #define MRK_ACTIVE_LINES 1
 #define MRK_ACTIVE_INLINE 2
@@ -110,5 +120,9 @@ int32_t mrk_session_update(MrkSession *session, const uint8_t *source, size_t le
                            uint32_t selection_start, uint32_t selection_end,
                            uint32_t edit_start, uint32_t edit_end,
                            MrkCancelFn cancel, void *context, MrkPreview **out);
+
+/* Snippet body range (ABI 3), for showing an #snippet= include. */
+int32_t mrk_snippet_range(const uint8_t *source, size_t len, uint32_t kind,
+                          const uint8_t *id, size_t id_len, MrkRange *out);
 
 #endif
